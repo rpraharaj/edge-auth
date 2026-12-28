@@ -10,6 +10,7 @@ import { createAuth } from "./auth.js";
 import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
 import type { EdgeAuthEnv } from "./env.js";
 import { createAdminRoutes } from "./routes/admin.js";
+import { createApiKeyRoutes } from "./routes/api-keys.js";
 import { createDevInboxRoutes } from "./routes/dev-inbox.js";
 import { renderLlmsTxt } from "./routes/llms.js";
 
@@ -28,13 +29,29 @@ const TURNSTILE_ACTION_BY_PATH: Record<string, string> = {
 
 const app = new Hono<{ Bindings: EdgeAuthEnv }>();
 
-// Baseline hardening headers on all Worker responses
+// Baseline hardening headers (including strict CSP + HSTS on HTTPS) on all Worker responses
 app.use("*", async (c, next) => {
   await next();
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
   c.header("Referrer-Policy", "strict-origin-when-cross-origin");
   c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+
+  const hasTurnstile = Boolean(c.env.TURNSTILE_SITE_KEY && c.env.TURNSTILE_SECRET);
+  const scriptSrc = hasTurnstile
+    ? "script-src 'self' https://challenges.cloudflare.com"
+    : "script-src 'self'";
+  const frameSrc = hasTurnstile
+    ? "frame-src https://challenges.cloudflare.com"
+    : "frame-src 'none'";
+  c.header(
+    "Content-Security-Policy",
+    `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self' https://challenges.cloudflare.com; ${frameSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
+  );
+
+  if (new URL(c.req.url).protocol === "https:") {
+    c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
 });
 
 // Strict origin-checked CORS for `/api/*`
@@ -72,20 +89,24 @@ app.get("/api/edge-auth/health", (c) => {
 // Public runtime config for Hosted UI (zero secrets!)
 app.get("/api/edge-auth/config", (c) => {
   const config = resolveConfig(c.env, c.req.raw);
-  return c.json({
-    brandName: config.brandName,
-    brandLogoUrl: config.brandLogoUrl ?? null,
-    brandAccentColor: config.brandAccentColor,
-    hostedUiEnabled: config.hostedUiEnabled,
-    passwordLogin: config.passwordLogin,
-    allowSignup: config.allowSignup,
-    socialProviders: Object.keys(config.socialProviders),
-    passkeys: true,
-    magicLink: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
-    emailOtp: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
-    turnstileSiteKey: config.turnstile.enabled ? config.turnstile.siteKey : null,
-    devInboxEnabled: isTripleGatedDevAllowed(c.env, c.req.raw),
-  });
+  return c.json(
+    {
+      brandName: config.brandName,
+      brandLogoUrl: config.brandLogoUrl ?? null,
+      brandAccentColor: config.brandAccentColor,
+      hostedUiEnabled: config.hostedUiEnabled,
+      passwordLogin: config.passwordLogin,
+      allowSignup: config.allowSignup,
+      socialProviders: Object.keys(config.socialProviders),
+      passkeys: true,
+      magicLink: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
+      emailOtp: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
+      turnstileSiteKey: config.turnstile.enabled ? config.turnstile.siteKey : null,
+      devInboxEnabled: isTripleGatedDevAllowed(c.env, c.req.raw),
+    },
+    200,
+    { "Cache-Control": "public, max-age=60" },
+  );
 });
 
 // Standard OIDC / JWKS discovery alias at root `/.well-known/jwks.json`
@@ -112,6 +133,9 @@ app.get("/llms.txt", (c) => {
     "Cache-Control": "public, max-age=300",
   });
 });
+
+// Self-service Agent API Keys (`/api/edge-auth/api-keys/*`)
+app.route("/api/edge-auth/api-keys", createApiKeyRoutes());
 
 // Admin-gated management & diagnostics routes (`/api/edge-auth/admin/*` + `/api/edge-auth/doctor`)
 const adminRoutes = createAdminRoutes();
@@ -178,7 +202,8 @@ app.all("/api/auth/*", async (c) => {
     }
   }
 
-  const auth = createAuth(c.env, c.executionCtx, c.req.raw);
+  // Pass pre-resolved config so we never re-parse env vars per request
+  const auth = createAuth(c.env, c.executionCtx, c.req.raw, config);
   return auth.handler(c.req.raw);
 });
 
@@ -216,11 +241,23 @@ app.onError((err, c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: EdgeAuthEnv, ctx: ExecutionContext) {
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const rateLimitCutoffMs = nowMs - 24 * 60 * 60 * 1000;
+    const retentionDays = Math.min(
+      Math.max(Number.parseInt(env.AUDIT_LOG_RETENTION_DAYS ?? "90", 10) || 90, 1),
+      3650,
+    );
+    const auditCutoffIso = new Date(nowMs - retentionDays * 86_400_000).toISOString();
+
     ctx.waitUntil(
       Promise.all([
         env.DB.prepare(`DELETE FROM "session" WHERE "expiresAt" <= ?`).bind(nowIso).run(),
         env.DB.prepare(`DELETE FROM "verification" WHERE "expiresAt" <= ?`).bind(nowIso).run(),
+        env.DB.prepare(`DELETE FROM "rateLimit" WHERE "lastRequest" <= ?`)
+          .bind(rateLimitCutoffMs)
+          .run(),
+        env.DB.prepare(`DELETE FROM "audit_log" WHERE "createdAt" <= ?`).bind(auditCutoffIso).run(),
       ]),
     );
   },

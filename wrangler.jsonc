@@ -34,12 +34,17 @@
       }
     }
   ],
+  "triggers": {
+    "crons": ["0 3 * * *"]
+  },
   "vars": {
     "BRAND_NAME": "edge-auth",
     "HOSTED_UI_ENABLED": "true",
     "PUBLIC_LLMS_TXT": "true",
     "PASSWORD_HASHER": "pbkdf2",
     "PASSWORD_LOGIN": "true",
-    "ALLOW_SIGNUP": "true"
+    "ALLOW_SIGNUP": "true",
+    "SESSION_COOKIE_CACHE_SECONDS": "0",
+    "AUDIT_LOG_RETENTION_DAYS": "90"
   }
 }

@@ -28,6 +28,8 @@ export interface EdgeAuthEnv {
   PASSWORD_LOGIN?: string;
   PASSWORD_HASHER?: string;
   REQUIRE_EMAIL_VERIFICATION?: string;
+  SESSION_COOKIE_CACHE_SECONDS?: string;
+  AUDIT_LOG_RETENTION_DAYS?: string;
 
   // UI, Branding & Discovery Toggles
   HOSTED_UI_ENABLED?: string;

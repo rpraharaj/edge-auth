@@ -1,40 +1,127 @@
+<div align="center">
+
 # `edge-auth`
 
-> **Drop-in, Cloudflare-native authentication powered by Better Auth 1.7+** — **1 Worker + 1 D1 database** (**\$0 Free Tier / \$5 Paid flat**), hardened against Cloudflare's security skills, and built for **both humans and AI agents**.
+**Drop-in, Cloudflare-native authentication powered by Better Auth 1.7+**
+
+*1 Worker · 1 D1 Database · Zero Mandatory Durable Objects or KV · Built for Humans & AI Agents*
+
+[![CI](https://github.com/rpraharaj/edge-auth/actions/workflows/ci.yml/badge.svg)](https://github.com/rpraharaj/edge-auth/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers%20%2B%20D1-F6821F?logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/workers/)
+[![Better Auth](https://img.shields.io/badge/Better%20Auth-1.7%2B-111827)](https://better-auth.com)
+[![Bundle Size](https://img.shields.io/badge/Worker%20Bundle-~570%20KiB%20gzip-10B981)](./scripts/check-bundle.mjs)
+
+<br />
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/rpraharaj/edge-auth)
+
+<br />
+
+[Architecture](#architecture) · [Quickstart](#quickstart) · [Connect Your App](#connect-your-app) · [Configuration](#configuration--zero-code-toggles) · [Cost & Limits](#cost--cloudflare-limits) · [Security](#security--threat-model)
+
+</div>
 
 ---
 
 ## Why `edge-auth`?
 
-Cloudflare gives you Workers, D1, R2, Queues, Turnstile, and Agents—but **no built-in end-user auth service** like Supabase Auth or Firebase Auth. Existing Better Auth setups on Cloudflare leave developers fighting KV eventual-consistency bugs, 10ms Free Tier `scrypt` crashes, Host-header pitfalls, and duplicated auth boilerplate across every Worker.
+Cloudflare gives you Workers, D1, R2, Queues, Turnstile, Email Service, and Agents—but **no built-in end-user auth service** like Supabase Auth or Firebase Auth. Wiring Better Auth into Cloudflare apps manually still hits painful sharp edges: Workers KV breaks Better Auth 1.7's atomic storage requirements, JS `scrypt` exceeds the 10ms Free Tier CPU limit, `*.workers.dev` blocks cross-subdomain cookies (Public Suffix List), and every Worker duplicates auth boilerplate.
 
-`edge-auth` fixes all of it in a single, hardened monorepo:
+`edge-auth` solves all of these out of the box so you can deploy authentication **once** on your Cloudflare account and connect every app, Worker, SPA, Durable Object, or AI Agent in minutes:
 
-- **1 Worker + 1 D1 Database Default (Zero Mandatory DOs or KV):** Runs comfortably on the **\$0 Cloudflare Workers Free Plan** (and **\$5/mo flat** up to 10M requests/mo on Workers Paid). No external Redis or database required.
-- **Zero-Hop Service Binding RPC (`EdgeAuthService`):** Deploy `edge-auth` once, then bind it to every other Worker in your Cloudflare account (`env.AUTH.verifySession`, `verifyApiKey`, `mintWsTicket`, `revokeUserSessions`).
-- **1st-Party Cookies Even on `*.workers.dev`:** One-line `proxyAuth()` helper in `@edge-auth/client` solves the Public Suffix List cookie block on `*.workers.dev` and across separate domains.
-- **Free-Tier Fast Cryptography:** Hardware-accelerated **Web Crypto PBKDF2-SHA256** (<2ms CPU) + **EdDSA (`Ed25519`) JWKS** (<1ms CPU), with optional `scrypt` on Paid plans.
-- **Human-First + Agent-Native:**
-  - **Humans:** 1-click Deploy, zero-code env toggles (OAuth, branding, passwordless, headless), Hosted Login UI + Admin Dashboard on Workers Static Assets (**0ms Worker CPU**), live **"Connect Your App"** code generator, and visual `/__dev/emails` inbox.
-  - **Coding Agents:** Installable [`skills/edge-auth/SKILL.md`](./skills/edge-auth/SKILL.md), `AGENTS.md`, toggleable `GET /llms.txt`, admin/RPC `doctor` diagnostics with fix commands, and `GET /__dev/emails/latest?to=...` JSON API for automated E2E tests.
-  - **Runtime AI Agents:** Scoped, expiring API keys (`ea_...`), `actorType: "human" | "agent"` metadata, and Turnstile scoped strictly to human forms (never breaks agent endpoints).
-- **Hardened Against Cloudflare Security Skills:** Built directly against [`cloudflare/skills`](https://github.com/cloudflare/skills) and [`cloudflare/security-audit-skill`](https://github.com/cloudflare/security-audit-skill) (see [`THREAT-MODEL.md`](./THREAT-MODEL.md)).
+| Capability | Rolling Your Own | KV-Based Wrappers | Paid Auth SaaS | **`edge-auth`** |
+| :--- | :---: | :---: | :---: | :---: |
+| **100% Cloudflare-native (zero external DB / Redis)** | Manual | Breaks BA 1.7 atomic ops | Vendor lock-in | **Yes (1 Worker + 1 D1)** |
+| **Runs on Cloudflare Free Tier (10ms CPU cap)** | `scrypt` crashes | `scrypt` crashes | MAU limits | **Yes (Web Crypto PBKDF2 + Ed25519)** |
+| **Zero-hop Service Binding RPC across Workers** | DIY | No | Network hop | **Built-in (`EdgeAuthService`)** |
+| **1st-party cookies on `*.workers.dev` (PSL-safe)** | Broken | Broken | Custom domain req. | **Built-in (`proxyAuth()`)** |
+| **Instant session revocation (zero 60s KV lag)** | DIY | Stale up to 60s | Yes | **Yes (strongly consistent D1)** |
+| **Hosted Login UI + Admin Dashboard (0ms Worker CPU)** | DIY | None | Paid branding | **Included (Workers Static Assets)** |
+| **Agent-native (`/llms.txt`, `SKILL.md`, scoped API keys)** | DIY | None | Partial | **First-class** |
+| **Monthly cost at 100k+ MAU** | Infra time | Infra time | Hundreds–Thousands | **\$0 Free / \$5 Paid flat** |
 
 ---
 
-## Quick Start
+## Architecture
 
-### Option A: One-Click Deploy to Cloudflare
+```mermaid
+flowchart TB
+    subgraph Clients["Clients (Humans & Runtime AI Agents)"]
+        Browser["Web / SPA Browser"]
+        Mobile["Mobile / Desktop / CLI"]
+        Agent["MCP Client / AI Agent"]
+    end
 
-Click **Deploy to Cloudflare** above. Cloudflare clones the repo, provisions your D1 database automatically, runs `pnpm build && wrangler d1 migrations apply edge-auth-db --remote && wrangler deploy`, and prompts for:
+    subgraph EdgeAuth["edge-auth Worker (1 Worker + Static Assets)"]
+        Assets["Workers Static Assets (0ms Worker CPU)<br/>/auth/* Hosted UI & /admin/* Dashboard"]
+        Guard["Edge Guards (run_worker_first)<br/>Rate Limit Flood Shield · Body Cap · Turnstile Siteverify"]
+        Core["Better Auth 1.7+ Core<br/>/api/auth/* · /.well-known/jwks.json · /llms.txt"]
+        RPC["Private WorkerEntrypoint RPC (EdgeAuthService)<br/>verifySession · verifyApiKey · mintWsTicket · revoke"]
+        Hooks["Async Lifecycle Dispatcher (ctx.waitUntil)<br/>HMAC-SHA256 Webhooks / Cloudflare Queues"]
+    end
 
-1. `BETTER_AUTH_SECRET` — 32+ random characters (`openssl rand -base64 33`)
-2. `BETTER_AUTH_URL` — your Worker's canonical URL (e.g., `https://auth.yourdomain.com`)
-3. *(Optional)* `ADMIN_EMAILS`, social OAuth secrets, `TURNSTILE_*`, `RESEND_API_KEY`, or `WEBHOOK_URL`.
+    subgraph Storage["Cloudflare Native Storage"]
+        D1["Cloudflare D1 (Indexed SQLite)<br/>Users · Sessions · Accounts · Passkeys · API Keys · JWKS · Audit Log"]
+        Email["Pluggable Email Transport<br/>CF Email Service (send_email) · Resend · Dev Inbox"]
+    end
 
-### Option B: Local Development (Zero External Accounts Needed)
+    subgraph Consumers["Your Apps & Services"]
+        CFWorker["Cloudflare Workers (Hono · TanStack · Next · SvelteKit · DOs)"]
+        ExtAPI["External Backends (Node · Python · Go · GPU)"]
+    end
+
+    Browser --> Assets
+    Browser --> Guard
+    Mobile --> Guard
+    Agent --> Guard
+    Guard --> Core
+    Core --> D1
+    Core --> Email
+    Core --> Hooks
+    CFWorker -- "Zero-Hop Service Binding RPC / proxyAuth()" --> RPC
+    RPC --> D1
+    ExtAPI -- "Local Ed25519 Verify (JWKS)" --> Core
+    Hooks -- "Signed user.created / user.deleted" --> ExtAPI
+    Hooks -- "Queue / Webhook" --> CFWorker
+```
+
+---
+
+## Feature Highlights
+
+### For Humans (Developers & End-Users)
+- **One-Click Deploy to Cloudflare:** Root `wrangler.jsonc` automatically provisions D1, builds the workspace, applies SQL migrations, and deploys in one click.
+- **Complete Auth Flows Out of the Box:** Email + Password, Password Reset, Email Verification, Magic Links, 6-Digit Email OTP, Passkeys (WebAuthn), Social OAuth (Google, GitHub, Apple, Microsoft, Discord), Anonymous → Upgraded Guest accounts, and Domain-Restricted / Invite-Only signups.
+- **Zero-Rebuild Runtime Branding & Toggles:** Flip OAuth secrets, `BRAND_NAME`, `BRAND_LOGO_URL`, `BRAND_ACCENT_COLOR`, `PASSWORD_LOGIN=false`, or `HOSTED_UI_ENABLED=false` (headless mode) via Cloudflare env vars—UI updates automatically with zero rebuilds.
+- **Hosted Login UI & Admin Dashboard (0ms Worker CPU):** Served from Cloudflare Workers Static Assets with native `color-scheme` light/dark theming, accessible autofill forms, user search/ban/instant-revoke, **Doctor Diagnostics**, **Audit Logs**, self-service **Agent API Keys**, and a live **"Connect Your App"** code generator.
+- **Zero-Account Local Dev Inbox (`/__dev/emails`):** Inspect verification links, magic links, and 6-digit OTPs right in your browser during `pnpm dev`.
+
+### For Coding Agents (Antigravity, Claude Code, Cursor, Codex)
+- **Installable Agent Skill:** Ready-to-use [`skills/edge-auth/SKILL.md`](./skills/edge-auth/SKILL.md) + root [`AGENTS.md`](./AGENTS.md) with deterministic playbooks and security guardrails.
+- **Dynamic `GET /llms.txt`:** Every deployed instance publishes a clean discovery doc (toggleable via `PUBLIC_LLMS_TXT=false`) so you can tell your agent: *"Read `https://auth.yourdomain.com/llms.txt` and protect my Worker."*
+- **Self-Healing Diagnostics (`doctor`):** Admin & private RPC `doctor` returns structured `{ check, status, message, fix }` hints with exact copy-paste repair commands.
+- **E2E Dev Inbox JSON API:** In local loopback dev only, agents fetch OTPs & verification URLs via `GET /__dev/emails/latest?to=user@example.com` (triple-gated; returns `404` on any deployed Worker).
+
+### For Runtime AI Agents & M2M
+- **Scoped, Expiring API Keys (`ea_...`):** Self-service minting and revocation with per-key scopes (`docs:read`, `tasks:write`) verified via `env.AUTH.verifyApiKey(key, { requiredScopes })`.
+- **Explicit Actor Identity:** Every RPC verification returns `actorType: "human" | "agent"` for clean policy enforcement and audit trails.
+- **Agent-Safe Bot Protection:** Cloudflare Turnstile protects public human browser forms and **never** blocks cryptographically authenticated agent API-key endpoints.
+
+---
+
+## Quickstart
+
+### Option 1: One-Click Deploy to Cloudflare
+
+1. Click **Deploy to Cloudflare** at the top of this README.
+2. Cloudflare clones `edge-auth`, provisions your D1 database (`edge-auth-db`), and prompts for:
+   - `BETTER_AUTH_SECRET` — 32+ random characters (`openssl rand -base64 33`)
+   - `BETTER_AUTH_URL` — your Worker's canonical URL (e.g. `https://auth.yourdomain.com`)
+   - *(Optional)* `ADMIN_EMAILS`, OAuth provider secrets, `TURNSTILE_*`, `RESEND_API_KEY`, or `WEBHOOK_URL`.
+3. Workers Builds runs `pnpm deploy` (`pnpm build && wrangler d1 migrations apply edge-auth-db --remote && wrangler deploy`).
+
+### Option 2: Local Development (30 Seconds, Zero External Accounts)
 
 ```bash
 git clone https://github.com/rpraharaj/edge-auth.git
@@ -46,23 +133,30 @@ pnpm db:migrate:local
 pnpm dev
 ```
 
-Visit:
+Want to test **Service Binding RPC + 1st-party `proxyAuth()`** locally with a live consumer Worker? Run the 1-command multi-worker demo:
+
+```bash
+pnpm dev:demo
+```
+
+Local URLs:
 - **Hosted Login UI:** `http://localhost:8787/auth/sign-in`
-- **Admin Dashboard:** `http://localhost:8787/admin` (sign up & verify an email listed in `ADMIN_EMAILS`)
-- **Dev Email Inbox (local loopback only):** `http://localhost:8787/__dev/emails`
+- **Admin Dashboard:** `http://localhost:8787/admin` *(sign up & verify an email in `ADMIN_EMAILS`)*
+- **Dev Email Inbox (local only):** `http://localhost:8787/__dev/emails`
 - **Agent Discovery Doc:** `http://localhost:8787/llms.txt`
 - **JWKS Endpoint:** `http://localhost:8787/.well-known/jwks.json`
 
-*(Works with both `wrangler` and Cloudflare's `cf` CLI 1.0.)*
+*(All commands work seamlessly with both `wrangler` and Cloudflare's `cf` CLI 1.0.)*
 
 ---
 
-## Connect Your App in 60 Seconds
+## Connect Your App
 
-### 1. Any Cloudflare Worker (Zero-Hop RPC + 1st-Party Proxy)
+### 1. Cloudflare Worker (Zero-Hop Service Binding RPC + 1st-Party Proxy)
+
+Bind `edge-auth` in your consumer Worker's `wrangler.jsonc`:
 
 ```jsonc
-// consumer-worker/wrangler.jsonc
 {
   "services": [
     { "binding": "AUTH", "service": "edge-auth", "entrypoint": "EdgeAuthService" },
@@ -71,23 +165,46 @@ Visit:
 }
 ```
 
+Protect routes and proxy `/api/auth/*` (keeps auth cookies **100% first-party** even on `*.workers.dev`):
+
 ```ts
 import { Hono } from "hono";
 import { edgeAuthMiddleware, proxyAuth } from "@edge-auth/client";
 
 const app = new Hono();
 
-// Keep cookies 1st-party (even on *.workers.dev!)
+// 1st-party auth proxy (solves *.workers.dev Public Suffix List cookie block)
 app.all("/api/auth/*", proxyAuth());
 
-// Authenticate humans (sessions + automatic Set-Cookie refresh) & agents (scoped API keys)
+// Authenticate humans (auto-forwards Set-Cookie refreshes) & scoped agent API keys
 app.use("/api/*", edgeAuthMiddleware());
 app.get("/api/me", (c) => c.json({ auth: c.get("auth") }));
+
+// Require specific scopes for AI Agent / M2M endpoints
+app.get(
+  "/api/agent/docs",
+  edgeAuthMiddleware({ requiredScopes: ["docs:read"] }),
+  (c) => c.json({ ok: true, actor: c.get("auth") }),
+);
 
 export default app;
 ```
 
-### 2. External Backends (Node / Python / Go — Local JWKS)
+### 2. WebSockets & Durable Objects (30-Second Signed Tickets)
+
+Avoid querying D1 on every WebSocket message—mint a short-lived audience-bound ticket at upgrade time:
+
+```ts
+// Edge Worker (before forwarding to Durable Object)
+const ticket = await env.AUTH.mintWsTicket(headers, "chat-room-42");
+
+// Inside Durable Object
+const identity = await env.AUTH.verifyWsTicket(ticket, "chat-room-42");
+```
+
+### 3. External Backends — Node / Python / Go (Stateless Local JWKS)
+
+Verify Ed25519 (`EdDSA`) JWTs locally in `<1ms` with zero network hop to Cloudflare:
 
 ```ts
 import { createJwksVerifier } from "@edge-auth/client/jwks";
@@ -100,34 +217,107 @@ const verifier = createJwksVerifier({
 const payload = await verifier.verify(bearerToken);
 ```
 
-### 3. Let Your Coding Agent Wire It Automatically
+### 4. Downstream DB / Billing Sync (Signed Lifecycle Webhooks)
 
-Install the bundled skill (`skills/edge-auth/SKILL.md`), or tell your agent:
+Configure `WEBHOOK_URL` + `WEBHOOK_SECRET` (or attach `AUTH_EVENTS_QUEUE`) to receive `user.created`, `user.updated`, `user.deleted`, and `session.revoked` events:
 
-> *"Read `https://auth.yourdomain.com/llms.txt` and protect `/api/*` in my Cloudflare Worker using `@edge-auth/client`."*
+```ts
+import { verifyWebhookSignature } from "@edge-auth/client";
+
+const valid = await verifyWebhookSignature({
+  secret: process.env.WEBHOOK_SECRET!,
+  body: rawBody,
+  signatureHeader: req.headers.get("x-edge-auth-signature"),
+  timestampHeader: req.headers.get("x-edge-auth-timestamp"),
+});
+```
 
 ---
 
-## Monorepo Packages
+## Configuration & Zero-Code Toggles
+
+| Variable / Secret | Required | Default | Description |
+| :--- | :---: | :--- | :--- |
+| `BETTER_AUTH_SECRET` *(secret)* | **Yes** | — | 32+ char CSPRNG signing secret |
+| `BETTER_AUTH_SECRETS` *(secret)* | Optional | — | Zero-downtime rotation list (`2:newSecret...,1:oldSecret...`) |
+| `BETTER_AUTH_URL` | **Yes (prod)** | Loopback in dev | Canonical public origin (prevents Host-header poisoning) |
+| `TRUSTED_ORIGINS` | Recommended | `BETTER_AUTH_URL` | Comma-separated origins; supports strict single-label wildcards (`https://*.pages.dev`) |
+| `COOKIE_DOMAIN` | Optional | Host-only | Parent domain for subdomain SSO (e.g. `.myapp.com`; ignored on PSL domains) |
+| `ADMIN_EMAILS` | Recommended | — | Comma-separated emails promoted to `admin` **strictly after `emailVerified === true`** |
+| `PASSWORD_HASHER` | Optional | `pbkdf2` | `pbkdf2` (Free Tier <2ms Web Crypto) or `scrypt` (Paid tier) |
+| `SESSION_COOKIE_CACHE_SECONDS` | Optional | `0` | Opt-in signed cookie cache (`60`–`300`) to cut D1 reads ~90%; `0` = instant D1 revocation |
+| `REQUIRE_EMAIL_VERIFICATION` | Optional | Auto | Auto-enabled when a real email transport is configured (prevents day-1 lockout) |
+| `PASSWORD_LOGIN` / `ALLOW_SIGNUP` | Optional | `true` / `true` | Set `PASSWORD_LOGIN=false` for passwordless; `ALLOW_SIGNUP=false` for invite-only |
+| `ALLOWED_EMAIL_DOMAINS` | Optional | Any | Restrict signups to specific domains (e.g. `company.com,subsidiary.io`) |
+| `HOSTED_UI_ENABLED` / `PUBLIC_LLMS_TXT` | Optional | `true` / `true` | Set `HOSTED_UI_ENABLED=false` for headless API-only mode |
+| `BRAND_NAME` / `BRAND_LOGO_URL` / `BRAND_ACCENT_COLOR` | Optional | `edge-auth` / `#f6821f` | Runtime branding for `/auth/*` and `/admin` |
+| `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET` + `TURNSTILE_HOSTNAMES` | Optional | Disabled | Auto-enables Turnstile widget + strict action & hostname Siteverify |
+| `GOOGLE_*`, `GITHUB_*`, `APPLE_*`, `MICROSOFT_*`, `DISCORD_*` | Optional | Disabled | Social OAuth activates automatically when both `*_CLIENT_ID` and `*_CLIENT_SECRET` are set |
+| `EMAIL_FROM` + (`EMAIL` binding or `RESEND_API_KEY`) | Optional | Dev Inbox in dev | Auto-picks CF Email Service binding → Resend HTTP → triple-gated Dev Inbox |
+| `WEBHOOK_URL` + `WEBHOOK_SECRET` | Optional | Disabled | Sends HMAC-SHA256 signed lifecycle webhooks via `ctx.waitUntil()` |
+| `AUDIT_LOG_RETENTION_DAYS` | Optional | `90` | Daily cron trigger prunes expired sessions, verifications, rate limits, and old audit logs |
+
+---
+
+## Cost & Cloudflare Limits
+
+`edge-auth` is engineered to keep your Cloudflare bill **\$0 on Free** and **\$5/mo flat on Paid**, even at high traffic:
+
+| Plan | Architecture | Included Monthly Capacity | Estimated Cost |
+| :--- | :--- | :--- | :--- |
+| **Workers Free** | 1 Worker + Static Assets + 1 Indexed D1 + Turnstile + PBKDF2 + Ed25519 | 100k Worker reqs/day · 5M D1 reads/day · 100k D1 writes/day · 5 GB D1 | **\$0 / month** |
+| **Workers Paid** | Same (+ optional CF Email Service & D1 Read Replicas) | 10M Worker reqs/mo · **25 Billion** D1 reads/mo · **50 Million** D1 writes/mo · 5 GB D1 | **\$5 / month flat** |
+| **Optional Opt-In DO** | Fixed 16-shard SQLite DO (`@edge-auth/cloudflare/do`, off by default) | 1M DO reqs/mo + 400k GB-s included | **\$0 extra** for moderate use |
+
+**Built-in Cost Guardrails:**
+- **Zero mandatory Durable Objects or KV** (no per-request DO charges, no 12 KB/user empty-DO storage tax, no \$12.50 GB-s rounding cliffs).
+- **Covering SQL indexes** on every table ensure 1–2 rows read per query.
+- **Wallet-DoS shield:** Workers Rate Limiting binding + Turnstile drop abusive traffic **before any D1 write**.
+- **Static Assets UI:** Login & Admin bundles are served from Cloudflare's CDN at **0ms Worker CPU**.
+- **Daily Cron Cleanup (`0 3 * * *`):** Automatically prunes expired `session`, `verification`, `rateLimit`, and aged `audit_log` rows.
+
+---
+
+## Security & Threat Model
+
+`edge-auth` is built directly against Cloudflare's official skills ([`cloudflare/skills`](https://github.com/cloudflare/skills)) and invariant-driven auditing ([`cloudflare/security-audit-skill`](https://github.com/cloudflare/security-audit-skill)). Key guarantees enforced in code and tested inside real `workerd` via `@cloudflare/vitest-plugin`:
+
+- **Zero module-level mutable request state** across Worker isolates.
+- **Verified-email-only `ADMIN_EMAILS` bootstrap** (blocks unverified signup admin takeover) + self-ban & self-demotion guards.
+- **Strict CSRF `Origin` + `Sec-Fetch-Site` enforcement** on all custom admin & API-key write endpoints.
+- **Canonical Turnstile Siteverify** (`action` + `hostname` + `1..2048` length + 10s timeout + fail-closed `403`; loopback stripped in prod).
+- **Host-header poisoning protection** (`BETTER_AUTH_URL` required outside local loopback dev) + strict single-label wildcard `TRUSTED_ORIGINS`.
+- **Constant-time secret verification** (SHA-256 + `crypto.subtle.timingSafeEqual()`) and Web Crypto CSPRNG everywhere.
+- **CSP, HSTS, bounded 128 KiB request bodies, redacted JSON audit logs, and fail-closed error handling** (zero `passThroughOnException()`).
+- **Triple-gated `/__dev/*` routes** (unreachable on any non-loopback hostname).
+
+Read [`THREAT-MODEL.md`](./THREAT-MODEL.md) and [`SECURITY.md`](./SECURITY.md) for the complete invariant ledger.
+
+---
+
+## Monorepo Structure
 
 | Path | Package | Description |
 | :--- | :--- | :--- |
-| [`packages/cloudflare`](./packages/cloudflare) | `@edge-auth/cloudflare` | Web Crypto PBKDF2-SHA256, `timingSafeEqual`, canonical Turnstile Siteverify, Rate Limiting flood shield, pluggable Email (`send_email` / Resend / Dev Inbox), strict wildcard origins, signed HMAC webhooks, and opt-in fixed-shard SQLite DO (`@edge-auth/cloudflare/do`) |
-| [`packages/client`](./packages/client) | `@edge-auth/client` | Zero-dep SDK: typed `EdgeAuthRpc`, `proxyAuth()`, Hono/Fetch middleware, stateless Web Crypto JWKS verifier, and webhook signature verifier |
-| [`apps/auth-worker`](./apps/auth-worker) | `@edge-auth/worker` | Better Auth 1.7+ Worker, D1 migrations with covering indexes, `EdgeAuthService` RPC, Hosted UI & Admin Dashboard on Workers Static Assets |
-| [`examples/`](./examples) | Examples | `hono-rpc` (Service Binding RPC + 1st-party proxy) and `external-api` (local JWKS + webhook verification) |
+| [`packages/cloudflare`](./packages/cloudflare) | `@edge-auth/cloudflare` | Web Crypto PBKDF2-SHA256, `timingSafeEqual`, Turnstile Siteverify, Rate Limiting flood shield, pluggable Email, strict wildcard origins, signed webhooks, and opt-in fixed-shard SQLite DO (`@edge-auth/cloudflare/do`) |
+| [`packages/client`](./packages/client) | `@edge-auth/client` | Zero-dependency SDK: typed `EdgeAuthRpc`, `proxyAuth()`, Hono/Fetch auth middleware, stateless Web Crypto JWKS verifier (`@edge-auth/client/jwks`), and webhook verifier |
+| [`apps/auth-worker`](./apps/auth-worker) | `@edge-auth/worker` | Better Auth 1.7+ Worker, D1 SQL migrations with covering indexes, `EdgeAuthService` RPC, Hosted Login UI & Admin Dashboard on Workers Static Assets |
+| [`examples/`](./examples) | Examples | [`hono-rpc`](./examples/hono-rpc) (Service Binding RPC + 1st-party proxy) and [`external-api`](./examples/external-api) (local JWKS + webhook verification) |
 | [`skills/edge-auth`](./skills/edge-auth/SKILL.md) | Agent Skill | Installable skill for Antigravity, Claude Code, Cursor, and Codex |
 
 ---
 
-## Security & Cost
+## Roadmap
 
-- **Security Model:** Read [`THREAT-MODEL.md`](./THREAT-MODEL.md) and [`SECURITY.md`](./SECURITY.md).
-- **Cost Breakdown:**
-  - **Workers Free (\$0/mo):** 100k Worker reqs/day · 5M D1 reads/day · 100k D1 writes/day · 5 GB D1.
-  - **Workers Paid (\$5/mo flat):** 10M Worker reqs/mo · **25 Billion** D1 reads/mo · **50 Million** D1 writes/mo · 5 GB D1.
-  - Durable Objects are **strictly opt-in** (`@edge-auth/cloudflare/do`) and never required for standard deployments.
+- **v0.2 (Current):** Hardened Core Worker, D1 migrations, Service Binding RPC, 1st-party `proxyAuth()`, Free-Tier PBKDF2 + Ed25519 JWKS, Hosted UI (Password, Reset, Magic Link, 6-Digit Email OTP, Social OAuth, Agent API Keys), Admin Dashboard, Secret Rotation, Cookie Cache opt-in, Daily Cron Cleanup, and `workerd` security test suite.
+- **v0.3:** Full OAuth 2.1 / Remote MCP Server Authorization + Scoped Human Consent UI + RFC 8628 CLI Device Code Flow.
+- **v0.4:** B2B Organizations / Teams (`organization` plugin) + 2FA / TOTP (`twoFactor` plugin) + Opt-in D1 Global Read Replication Sessions API.
+- **v1.0:** `npx edge-auth` interactive & `--yes --json` CLI (`init`, `connect`, `doctor`, `migrate`), npm Trusted Publishing, and Clerk/Supabase/Firebase migration importers.
 
-## License
+---
 
-MIT — see [`LICENSE`](./LICENSE).
+## Contributing & License
+
+Contributions, bug reports, and security audits are welcome! See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`AGENTS.md`](./AGENTS.md) for local setup and required verification checks (`pnpm build && pnpm typecheck && pnpm test && pnpm bundle:check`).
+
+Released under the [MIT License](./LICENSE).

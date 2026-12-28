@@ -95,8 +95,9 @@ export function createAuth(
   env: EdgeAuthEnv,
   ctx?: Pick<ExecutionContext, "waitUntil">,
   request?: Request,
+  preResolvedConfig?: ReturnType<typeof resolveConfig>,
 ) {
-  const config = resolveConfig(env, request);
+  const config = preResolvedConfig ?? resolveConfig(env, request);
   const devInboxAllowed = isTripleGatedDevAllowed(env, request);
 
   const emailSender = createEmailSender({
@@ -143,7 +144,18 @@ export function createAuth(
     appName: config.brandName,
     baseURL: config.baseUrl,
     secret: config.secret,
+    ...(config.rotatedSecrets.length > 0 ? { secrets: config.rotatedSecrets } : {}),
     database: env.DB,
+    ...(config.sessionCookieCacheSeconds > 0
+      ? {
+          session: {
+            cookieCache: {
+              enabled: true,
+              maxAge: config.sessionCookieCacheSeconds,
+            },
+          },
+        }
+      : {}),
     trustedOrigins: resolveTrustedOriginsForRequest(
       request,
       config.trustedOriginPatterns,

@@ -1,8 +1,9 @@
 import { Hono } from "hono";
-import { dispatchLifecycleEvent } from "@edge-auth/cloudflare";
+import { checkEdgeRateLimit, dispatchLifecycleEvent, getClientIp } from "@edge-auth/cloudflare";
 import { createAuth, recordAuditLog } from "../auth.js";
 import { resolveConfig } from "../config.js";
 import type { EdgeAuthEnv } from "../env.js";
+import { isCsrfRequestAllowed } from "../middleware/csrf.js";
 import { runDoctor } from "../rpc.js";
 
 interface AdminVariables {
@@ -11,13 +12,30 @@ interface AdminVariables {
 
 /**
  * Admin-only management & diagnostics API.
- * Strictly requires a verified, non-banned session with `role === "admin"`.
+ * Strictly requires:
+ * 1. CSRF Origin / Sec-Fetch-Site validation on state-changing methods
+ * 2. Verified, non-banned session with `role === "admin"`
+ * 3. Layer-1 edge rate limiting on write mutations
  */
 export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: AdminVariables }> {
   const app = new Hono<{ Bindings: EdgeAuthEnv; Variables: AdminVariables }>();
 
   app.use("*", async (c, next) => {
-    const auth = createAuth(c.env, c.executionCtx, c.req.raw);
+    const config = resolveConfig(c.env, c.req.raw);
+
+    if (!isCsrfRequestAllowed(c.req.raw, config)) {
+      return c.json({ error: "EDGE_AUTH_CSRF_REJECTED" }, 403);
+    }
+
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
+      const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `admin:${ip}`);
+      if (!rl.allowed) {
+        return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, { "Retry-After": "60" });
+      }
+    }
+
+    const auth = createAuth(c.env, c.executionCtx, c.req.raw, config);
     const session = await auth.api.getSession({ headers: c.req.raw.headers });
     const user = session?.user as
       | { id: string; role?: string | null; banned?: boolean | null }
@@ -130,6 +148,9 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     const role = body.role === "admin" ? "admin" : body.role === "user" ? "user" : null;
     if (!role) {
       return c.json({ error: "Role must be 'user' or 'admin'." }, 400);
+    }
+    if (targetUserId === c.get("adminUserId") && role !== "admin") {
+      return c.json({ error: "Cannot demote your own admin account." }, 400);
     }
 
     await c.env.DB.prepare(`UPDATE "user" SET "role" = ?, "updatedAt" = ? WHERE "id" = ?`)

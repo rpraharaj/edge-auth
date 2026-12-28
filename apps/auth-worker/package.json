@@ -17,8 +17,7 @@
     "@edge-auth/client": "workspace:*",
     "@edge-auth/cloudflare": "workspace:*",
     "better-auth": "^1.7.32",
-    "hono": "^5.0.6",
-    "zod": "^4.6.7"
+    "hono": "^5.0.6"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

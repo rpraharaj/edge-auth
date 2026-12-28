@@ -1,6 +1,6 @@
-import { applyD1Migrations, env, SELF } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import worker from "../src/index.js";
+import worker, { EdgeAuthService } from "../src/index.js";
 import type { EdgeAuthEnv } from "../src/env.js";
 
 const testEnv = env as EdgeAuthEnv & {
@@ -12,23 +12,22 @@ beforeAll(async () => {
 });
 
 describe("edge-auth Worker runtime & security invariants", () => {
-  it("exposes minimal public /health with security headers and locks /doctor behind admin auth", async () => {
+  it("exposes minimal public /health with CSP/security headers and locks /doctor behind admin auth", async () => {
     const health = await SELF.fetch("http://localhost:8787/api/edge-auth/health");
     expect(health.status).toBe(200);
     expect(await health.json()).toEqual({ status: "ok" });
     expect(health.headers.get("x-content-type-options")).toBe("nosniff");
     expect(health.headers.get("x-frame-options")).toBe("DENY");
+    expect(health.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
 
     const unauthDoctor = await SELF.fetch("http://localhost:8787/api/edge-auth/doctor");
     expect(unauthDoctor.status).toBe(401);
   });
 
   it("enforces triple-gate lockdown on /__dev/emails for non-loopback hostnames", async () => {
-    // Non-loopback host MUST return 404 even when EDGE_AUTH_DEV_MODE="true"
     const prodRes = await SELF.fetch("https://edge-auth.example.workers.dev/__dev/emails/latest");
     expect(prodRes.status).toBe(404);
 
-    // Loopback host works in dev mode
     const localRes = await SELF.fetch("http://localhost:8787/__dev/emails", {
       headers: { Accept: "application/json" },
     });
@@ -77,7 +76,7 @@ describe("edge-auth Worker runtime & security invariants", () => {
       EDGE_AUTH_DEV_MODE: "false",
       BETTER_AUTH_URL: undefined,
     };
-    const ctx = { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext;
+    const ctx = createExecutionContext();
     const res = await worker.fetch(
       new Request("https://evil.attacker.com/api/edge-auth/config"),
       prodEnv,
@@ -85,10 +84,10 @@ describe("edge-auth Worker runtime & security invariants", () => {
     );
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "EDGE_AUTH_INTERNAL_ERROR" });
+    expect(res.headers.get("strict-transport-security")).toContain("max-age=31536000");
   });
 
-  it("completes Free-Tier PBKDF2 sign-up, dev-inbox capture, verified-only admin bootstrap, and instant session revocation", async () => {
-    // Clear dev inbox first
+  it("completes Free-Tier PBKDF2 sign-up, verified-only admin bootstrap, CSRF checks, Agent API keys, RPC, WS tickets, and instant revocation", async () => {
     await SELF.fetch("http://localhost:8787/__dev/emails", { method: "DELETE" });
 
     // 1. Sign up with ADMIN_EMAILS address (unverified initially!)
@@ -126,14 +125,14 @@ describe("edge-auth Worker runtime & security invariants", () => {
     expect(inboxBody.email?.kind).toBe("verify-email");
     expect(inboxBody.email?.url).toBeTruthy();
 
-    // 4. Verify email via the captured link -> triggers verified-email admin bootstrap!
+    // 4. Verify email -> triggers verified-email admin bootstrap!
     const verifyRes = await SELF.fetch(inboxBody.email!.url!, {
       headers: { Cookie: sessionCookie },
       redirect: "manual",
     });
     expect([200, 302]).toContain(verifyRes.status);
 
-    // 5. Now verified founder@example.com CAN access /api/edge-auth/doctor
+    // 5. Verified admin unlocks /api/edge-auth/doctor
     const okDoctor = await SELF.fetch("http://localhost:8787/api/edge-auth/doctor", {
       headers: { Cookie: sessionCookie },
     });
@@ -148,7 +147,7 @@ describe("edge-auth Worker runtime & security invariants", () => {
     ).first<{ password: string }>();
     expect(accountRow?.password.startsWith("pbkdf2-sha256:100000:")).toBe(true);
 
-    // 7. Instant D1 session revocation via admin API
+    // 7. Admin CSRF protection rejects cross-site mutations
     const usersRes = await SELF.fetch("http://localhost:8787/api/edge-auth/admin/users", {
       headers: { Cookie: sessionCookie },
     });
@@ -156,16 +155,80 @@ describe("edge-auth Worker runtime & security invariants", () => {
     const { users } = (await usersRes.json()) as { users: Array<{ id: string }> };
     const userId = users[0]!.id;
 
-    const revokeRes = await SELF.fetch(
+    const csrfBlocked = await SELF.fetch(
       `http://localhost:8787/api/edge-auth/admin/users/${userId}/revoke`,
       {
         method: "POST",
-        headers: { Cookie: sessionCookie },
+        headers: {
+          Cookie: sessionCookie,
+          Origin: "https://evil.attacker.com",
+          "Sec-Fetch-Site": "cross-site",
+        },
       },
     );
-    expect(revokeRes.status).toBe(200);
+    expect(csrfBlocked.status).toBe(403);
 
-    // Session MUST be immediately invalid (zero KV eventual-consistency lag!)
+    // 8. Admin cannot demote their own account
+    const selfDemote = await SELF.fetch(
+      `http://localhost:8787/api/edge-auth/admin/users/${userId}/role`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: sessionCookie,
+          Origin: "http://localhost:8787",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ role: "user" }),
+      },
+    );
+    expect(selfDemote.status).toBe(400);
+
+    // 9. Mint a scoped Agent API key via self-service route & verify via EdgeAuthService RPC
+    const keyRes = await SELF.fetch("http://localhost:8787/api/edge-auth/api-keys", {
+      method: "POST",
+      headers: {
+        Cookie: sessionCookie,
+        Origin: "http://localhost:8787",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "MCP Agent",
+        scopes: ["docs:read", "notes:write"],
+        expiresInDays: 7,
+      }),
+    });
+    expect(keyRes.status).toBe(201);
+    const createdKey = (await keyRes.json()) as { id: string; key: string };
+    expect(createdKey.key.startsWith("ea_")).toBe(true);
+
+    const rpcCtx = createExecutionContext();
+    const rpc = new EdgeAuthService(rpcCtx, testEnv);
+
+    // RPC verifySession returns plain DTO + verified admin role
+    const rpcSession = await rpc.verifySession({ cookie: sessionCookie });
+    expect(rpcSession?.user.id).toBe(userId);
+    expect(rpcSession?.user.role).toBe("admin");
+    expect(rpcSession?.actorType).toBe("human");
+
+    // RPC verifyApiKey enforces scopes and returns actorType="agent"
+    const okAgent = await rpc.verifyApiKey(createdKey.key, { requiredScopes: ["docs:read"] });
+    expect(okAgent?.actorType).toBe("agent");
+    expect(okAgent?.userId).toBe(userId);
+    const missingScope = await rpc.verifyApiKey(createdKey.key, { requiredScopes: ["billing:admin"] });
+    expect(missingScope).toBeNull();
+
+    // RPC mintWsTicket & verifyWsTicket enforces audience binding
+    const wsTicket = await rpc.mintWsTicket({ cookie: sessionCookie }, "chat-room-1");
+    expect(wsTicket?.ticket).toBeTruthy();
+    const wsIdentity = await rpc.verifyWsTicket(wsTicket!.ticket, "chat-room-1");
+    expect(wsIdentity?.userId).toBe(userId);
+    const wrongAud = await rpc.verifyWsTicket(wsTicket!.ticket, "chat-room-2");
+    expect(wrongAud).toBeNull();
+
+    // 10. Instant D1 session revocation via RPC
+    const revoked = await rpc.revokeUserSessions(userId);
+    expect(revoked.revokedCount).toBeGreaterThanOrEqual(1);
+
     const afterRevoke = await SELF.fetch("http://localhost:8787/api/edge-auth/doctor", {
       headers: { Cookie: sessionCookie },
     });

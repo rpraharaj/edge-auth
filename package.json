@@ -16,6 +16,7 @@
   "packageManager": "pnpm@12.21.0",
   "scripts": {
     "dev": "wrangler dev",
+    "dev:demo": "wrangler dev -c wrangler.jsonc -c examples/hono-rpc/wrangler.jsonc",
     "dev:ui": "pnpm --filter @edge-auth/worker dev:ui",
     "build": "pnpm --filter @edge-auth/cloudflare build && pnpm --filter @edge-auth/client build && pnpm --filter @edge-auth/worker build",
     "typecheck": "pnpm -r typecheck",

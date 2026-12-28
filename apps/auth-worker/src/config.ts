@@ -7,8 +7,14 @@ import type { EdgeAuthEnv } from "./env.js";
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
+export interface RotatedSecretEntry {
+  version: number;
+  value: string;
+}
+
 export interface ResolvedEdgeAuthConfig {
   secret: string;
+  rotatedSecrets: RotatedSecretEntry[];
   baseUrl: string;
   isProduction: boolean;
   isDevModeFlag: boolean;
@@ -21,6 +27,8 @@ export interface ResolvedEdgeAuthConfig {
   passwordLogin: boolean;
   passwordHasher: "pbkdf2" | "scrypt";
   requireEmailVerification: boolean;
+  sessionCookieCacheSeconds: number;
+  auditLogRetentionDays: number;
   hostedUiEnabled: boolean;
   publicLlmsTxt: boolean;
   brandName: string;
@@ -45,6 +53,37 @@ function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (v === "true" || v === "1" || v === "yes") return true;
   if (v === "false" || v === "0" || v === "no") return false;
   return fallback;
+}
+
+function parseBoundedInt(
+  value: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (value === undefined || value.trim() === "") return fallback;
+  const parsed = Number.parseInt(value.trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
+
+/**
+ * Parses `BETTER_AUTH_SECRETS` in `version:secret,version:secret` format for zero-downtime key rotation.
+ */
+export function parseRotatedSecrets(raw: string | undefined): RotatedSecretEntry[] {
+  if (!raw?.trim()) return [];
+  const entries: RotatedSecretEntry[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    const colon = trimmed.indexOf(":");
+    if (colon <= 0) continue;
+    const version = Number.parseInt(trimmed.slice(0, colon), 10);
+    const value = trimmed.slice(colon + 1).trim();
+    if (Number.isInteger(version) && version >= 1 && value.length >= 32) {
+      entries.push({ version, value });
+    }
+  }
+  return entries;
 }
 
 function parseCsvSet(value: string | undefined): Set<string> {
@@ -101,7 +140,8 @@ export function isTripleGatedDevAllowed(env: EdgeAuthEnv, request?: Request): bo
 }
 
 export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdgeAuthConfig {
-  const secret = env.BETTER_AUTH_SECRET?.trim() ?? "";
+  const rotatedSecrets = parseRotatedSecrets(env.BETTER_AUTH_SECRETS);
+  const secret = env.BETTER_AUTH_SECRET?.trim() || rotatedSecrets[0]?.value || "";
   if (secret.length < 32) {
     throw new Error(
       "EDGE_AUTH_MISCONFIGURED: BETTER_AUTH_SECRET must be set and at least 32 characters.",
@@ -186,6 +226,7 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
 
   return {
     secret,
+    rotatedSecrets,
     baseUrl: parsedBase.origin,
     isProduction,
     isDevModeFlag: env.EDGE_AUTH_DEV_MODE?.trim().toLowerCase() === "true",
@@ -198,6 +239,8 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     passwordLogin: parseBool(env.PASSWORD_LOGIN, true),
     passwordHasher,
     requireEmailVerification,
+    sessionCookieCacheSeconds: parseBoundedInt(env.SESSION_COOKIE_CACHE_SECONDS, 0, 0, 3600),
+    auditLogRetentionDays: parseBoundedInt(env.AUDIT_LOG_RETENTION_DAYS, 90, 1, 3650),
     hostedUiEnabled: parseBool(env.HOSTED_UI_ENABLED, true),
     publicLlmsTxt: parseBool(env.PUBLIC_LLMS_TXT, true),
     brandName: env.BRAND_NAME?.trim() || "edge-auth",
