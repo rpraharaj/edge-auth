@@ -1,14 +1,24 @@
 import {
   Activity,
+  AlertTriangle,
+  ArrowLeft,
   Ban,
+  CheckCircle2,
   Code2,
-  LogOut,
+  KeyRound,
   RefreshCw,
+  Search,
   Shield,
+  ShieldAlert,
+  UserCheck,
+  UserMinus,
   Users,
+  XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { ConnectAppPanel } from "../components/ConnectAppPanel.js";
+import { ThemeToggle } from "../components/ThemeToggle.js";
 import type { PublicAuthConfig } from "../lib/api.js";
 
 type AdminTab = "users" | "connect" | "doctor" | "audit";
@@ -53,12 +63,77 @@ interface AuditLogEntry {
   createdAt: string;
 }
 
-interface AdminViewProps {
-  config: PublicAuthConfig;
-  onBackToAuth: () => void;
+interface PendingAction {
+  kind: "ban" | "revoke" | "role";
+  user: AdminUser;
+  nextRole?: "admin" | "user";
 }
 
-export function AdminView({ config, onBackToAuth }: AdminViewProps) {
+interface AdminViewProps {
+  config: PublicAuthConfig;
+  currentUserId: string;
+  onBackToAuth: () => void;
+  onToast: (kind: "success" | "error" | "info", text: string) => void;
+}
+
+function getInitials(name: string, email: string): string {
+  const source = (name || email).trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  const first = parts[0];
+  const second = parts[1];
+  if (first && second) return `${first.charAt(0)}${second.charAt(0)}`.toUpperCase();
+  return source.slice(0, 2).toUpperCase() || "U";
+}
+
+function formatShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const NAV_ITEMS: Array<{
+  id: AdminTab;
+  label: string;
+  shortLabel: string;
+  description: string;
+  Icon: typeof Users;
+}> = [
+  {
+    id: "users",
+    label: "Users",
+    shortLabel: "Users",
+    description: "Search accounts, manage admin roles, revoke sessions, or enforce bans.",
+    Icon: Users,
+  },
+  {
+    id: "connect",
+    label: "Connect Your App",
+    shortLabel: "Connect",
+    description: "Drop-in snippets for Cloudflare Workers RPC, SPAs, external APIs, and AI agents.",
+    Icon: Code2,
+  },
+  {
+    id: "doctor",
+    label: "Doctor Diagnostics",
+    shortLabel: "Doctor",
+    description: "Live security, database, email transport, and Cloudflare binding checks.",
+    Icon: Activity,
+  },
+  {
+    id: "audit",
+    label: "Audit Logs",
+    shortLabel: "Audit",
+    description: "Recent security and authentication activity captured at the Cloudflare edge.",
+    Icon: Shield,
+  },
+];
+
+export function AdminView({ config, currentUserId, onBackToAuth, onToast }: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>("users");
   const [search, setSearch] = useState("");
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -66,6 +141,17 @@ export function AdminView({ config, onBackToAuth }: AdminViewProps) {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [dismissedBanner, setDismissedBanner] = useState(false);
+
+  const loadDoctor = useCallback(async () => {
+    const res = await fetch("/api/edge-auth/admin/doctor", { credentials: "include" });
+    if (!res.ok) throw new Error("Unable to run doctor diagnostics.");
+    const report = (await res.json()) as DoctorReport;
+    setDoctor(report);
+    return report;
+  }, []);
 
   const loadTab = useCallback(async () => {
     setLoading(true);
@@ -80,9 +166,7 @@ export function AdminView({ config, onBackToAuth }: AdminViewProps) {
         const data = (await res.json()) as { users: AdminUser[] };
         setUsers(data.users);
       } else if (tab === "doctor") {
-        const res = await fetch("/api/edge-auth/admin/doctor", { credentials: "include" });
-        if (!res.ok) throw new Error("Unable to run doctor diagnostics.");
-        setDoctor((await res.json()) as DoctorReport);
+        await loadDoctor();
       } else if (tab === "audit") {
         const res = await fetch("/api/edge-auth/admin/audit-logs", { credentials: "include" });
         if (!res.ok) throw new Error("Unable to load audit logs.");
@@ -94,7 +178,7 @@ export function AdminView({ config, onBackToAuth }: AdminViewProps) {
     } finally {
       setLoading(false);
     }
-  }, [tab, search]);
+  }, [tab, search, loadDoctor]);
 
   useEffect(() => {
     if (tab !== "connect") {
@@ -102,50 +186,205 @@ export function AdminView({ config, onBackToAuth }: AdminViewProps) {
     }
   }, [tab, loadTab]);
 
-  const toggleBan = async (user: AdminUser) => {
-    await fetch(`/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/ban`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ banned: !user.banned }),
-    });
-    await loadTab();
+  // Run lightweight initial doctor fetch once for the first-run onboarding callout
+  useEffect(() => {
+    if (!doctor) {
+      void loadDoctor().catch(() => {
+        // Non-blocking for initial dashboard load
+      });
+    }
+  }, [doctor, loadDoctor]);
+
+  const warningCount = useMemo(
+    () => doctor?.checks.filter((c) => c.status !== "pass").length ?? 0,
+    [doctor],
+  );
+
+  const userStats = useMemo(() => {
+    let verified = 0;
+    let admins = 0;
+    for (const u of users) {
+      if (u.emailVerified) verified++;
+      if (u.role === "admin") admins++;
+    }
+    return { total: users.length, verified, admins };
+  }, [users]);
+
+  const executePendingAction = async () => {
+    if (!pendingAction) return;
+    setActionBusy(true);
+    try {
+      const { kind, user, nextRole } = pendingAction;
+      if (kind === "ban") {
+        const willBan = !user.banned;
+        const res = await fetch(
+          `/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/ban`,
+          {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ banned: willBan }),
+          },
+        );
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          onToast("error", data.error || "Unable to update ban status.");
+          return;
+        }
+        onToast("success", willBan ? `Banned ${user.email}.` : `Unbanned ${user.email}.`);
+      } else if (kind === "revoke") {
+        const res = await fetch(
+          `/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/revoke`,
+          {
+            method: "POST",
+            credentials: "include",
+          },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          revokedCount?: number;
+          error?: string;
+        };
+        if (!res.ok) {
+          onToast("error", data.error || "Unable to revoke sessions.");
+          return;
+        }
+        onToast(
+          "success",
+          `Revoked ${data.revokedCount ?? 0} active session${data.revokedCount === 1 ? "" : "s"} for ${user.email}.`,
+        );
+      } else if (kind === "role" && nextRole) {
+        const res = await fetch(
+          `/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/role`,
+          {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ role: nextRole }),
+          },
+        );
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          onToast("error", data.error || "Unable to update role.");
+          return;
+        }
+        onToast("success", `Updated ${user.email} role to ${nextRole}.`);
+      }
+      await loadTab();
+    } finally {
+      setActionBusy(false);
+      setPendingAction(null);
+    }
   };
 
-  const revokeSessions = async (userId: string) => {
-    await fetch(`/api/edge-auth/admin/users/${encodeURIComponent(userId)}/revoke`, {
-      method: "POST",
-      credentials: "include",
-    });
-    await loadTab();
+  const activeNav = NAV_ITEMS.find((item) => item.id === tab) ?? {
+    id: "users" as const,
+    label: "Users",
+    shortLabel: "Users",
+    description: "Search accounts, manage admin roles, revoke sessions, or enforce bans.",
+    Icon: Users,
   };
+
+  const dialogCopy = useMemo(() => {
+    if (!pendingAction) return null;
+    const { kind, user, nextRole } = pendingAction;
+    if (kind === "ban") {
+      return user.banned
+        ? {
+            title: "Unban user account?",
+            description: `${user.email} will be allowed to sign in again.`,
+            confirmLabel: "Unban user",
+            tone: "default" as const,
+          }
+        : {
+            title: "Ban user and revoke sessions?",
+            description: `${user.email} will be blocked from signing in and all active sessions will be terminated immediately.`,
+            confirmLabel: "Ban user",
+            tone: "danger" as const,
+          };
+    }
+    if (kind === "revoke") {
+      return {
+        title: "Revoke all active sessions?",
+        description: `${user.email} will be signed out across every browser and device immediately.`,
+        confirmLabel: "Revoke sessions",
+        tone: "danger" as const,
+      };
+    }
+    return {
+      title: nextRole === "admin" ? "Promote user to admin?" : "Demote admin to user?",
+      description:
+        nextRole === "admin"
+          ? `${user.email} will gain full access to the Admin Dashboard, user management, and diagnostics.`
+          : `${user.email} will lose access to the Admin Dashboard.`,
+      confirmLabel: nextRole === "admin" ? "Promote to admin" : "Demote to user",
+      tone: nextRole === "admin" ? ("default" as const) : ("danger" as const),
+    };
+  }, [pendingAction]);
 
   return (
-    <div className="mx-auto min-h-screen max-w-5xl px-4 py-8">
-      <header
-        className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b pb-4"
-        style={{ borderColor: "var(--border-subtle)" }}
+    <div className="min-h-screen lg:flex">
+      {/* Desktop Left Navigation Rail */}
+      <aside
+        className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:border-r"
+        style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
       >
-        <div className="flex items-center gap-3">
+        <div
+          className="flex items-center gap-3 border-b px-5 py-5"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
           <div
-            className="flex h-9 w-9 items-center justify-center rounded-xl"
-            style={{ background: "var(--brand-accent)", color: "#0f172a" }}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+            style={{ background: "var(--brand-accent)", color: "var(--brand-ink)" }}
           >
-            <Shield className="h-5 w-5" />
+            <Shield className="h-4.5 w-4.5" />
           </div>
-          <div>
-            <h1 className="text-lg font-bold">{config.brandName} Admin</h1>
-            <p className="text-xs" style={{ color: "var(--text-secondary)" }}>
-              Cloudflare Workers + D1 Authentication Service
-            </p>
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold tracking-tight">{config.brandName}</div>
+            <div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+              Admin Console
+            </div>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+
+        <nav className="flex-1 space-y-1 p-3" aria-label="Admin sections">
+          {NAV_ITEMS.map(({ id, label, Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className="flex min-h-[42px] w-full items-center justify-between gap-2.5 rounded-xl px-3 text-sm font-medium transition cursor-pointer"
+                style={{
+                  background: active ? "var(--bg-muted)" : "transparent",
+                  color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                }}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    className="h-4 w-4"
+                    style={{ color: active ? "var(--brand-accent)" : "var(--text-tertiary)" }}
+                  />
+                  {label}
+                </span>
+                {id === "doctor" && warningCount > 0 && (
+                  <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                    {warningCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div
+          className="space-y-2 border-t p-3"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
           {config.devInboxEnabled && (
             <a
               href="/__dev/emails"
-              className="rounded-lg border px-3 py-1.5 text-xs font-medium"
-              style={{ background: "var(--bg-muted)", borderColor: "var(--border-subtle)" }}
+              className="ea-btn-secondary min-h-[38px] w-full justify-start px-3 font-mono text-xs"
             >
               Dev Email Inbox
             </a>
@@ -153,245 +392,705 @@ export function AdminView({ config, onBackToAuth }: AdminViewProps) {
           <button
             type="button"
             onClick={onBackToAuth}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium cursor-pointer"
-            style={{ background: "var(--bg-muted)", borderColor: "var(--border-subtle)" }}
+            className="ea-btn-secondary min-h-[38px] w-full justify-start px-3 text-xs"
           >
-            <LogOut className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-3.5 w-3.5" />
             Account View
           </button>
         </div>
-      </header>
+      </aside>
 
-      <nav className="mb-6 flex flex-wrap gap-2">
-        {(
-          [
-            ["users", "Users", Users],
-            ["connect", "Connect Your App", Code2],
-            ["doctor", "Doctor Diagnostics", Activity],
-            ["audit", "Audit Logs", Shield],
-          ] as const
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium transition cursor-pointer"
-            style={{
-              background: tab === id ? "var(--brand-accent)" : "var(--bg-card)",
-              color: tab === id ? "#0f172a" : "var(--text-primary)",
-              borderColor: tab === id ? "var(--brand-accent)" : "var(--border-subtle)",
-            }}
-          >
-            <Icon className="h-4 w-4" />
-            {label}
-          </button>
-        ))}
-      </nav>
-
-      {error && (
-        <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-500">
-          {error}
-        </div>
-      )}
-
-      {tab === "connect" && <ConnectAppPanel />}
-
-      {tab === "users" && (
-        <section className="space-y-4">
-          <div className="flex gap-2">
-            <input
-              type="search"
-              enterKeyHint="search"
-              placeholder="Search users by email or name..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="flex-1 rounded-xl border px-3.5 py-2 text-sm"
-              style={{ background: "var(--bg-card)", borderColor: "var(--border-subtle)" }}
-            />
-            <button
-              type="button"
-              onClick={() => void loadTab()}
-              className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium cursor-pointer"
-              style={{ background: "var(--bg-card)", borderColor: "var(--border-subtle)" }}
-            >
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-              Refresh
-            </button>
-          </div>
-
-          <div
-            className="overflow-x-auto rounded-xl border"
-            style={{ background: "var(--bg-card)", borderColor: "var(--border-subtle)" }}
-          >
-            <table className="w-full text-left text-sm">
-              <thead
-                className="border-b text-xs uppercase"
-                style={{
-                  background: "var(--bg-muted)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-secondary)",
-                }}
-              >
-                <tr>
-                  <th className="px-4 py-3">User</th>
-                  <th className="px-4 py-3">Role</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((u) => (
-                  <tr
-                    key={u.id}
-                    className="border-b last:border-b-0"
-                    style={{ borderColor: "var(--border-subtle)" }}
-                  >
-                    <td className="px-4 py-3">
-                      <div className="font-medium">{u.name}</div>
-                      <div className="text-xs" style={{ color: "var(--text-secondary)" }}>
-                        {u.email}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs">{u.role}</td>
-                    <td className="px-4 py-3 text-xs">
-                      {u.banned ? (
-                        <span className="rounded-full bg-red-500/15 px-2 py-0.5 font-medium text-red-500">
-                          Banned
-                        </span>
-                      ) : u.emailVerified ? (
-                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-500">
-                          Verified
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-500">
-                          Unverified
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="inline-flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void revokeSessions(u.id)}
-                          className="rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer"
-                          style={{ background: "var(--bg-muted)", borderColor: "var(--border-subtle)" }}
-                        >
-                          Revoke sessions
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleBan(u)}
-                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium text-red-500 cursor-pointer"
-                          style={{ borderColor: "var(--border-subtle)" }}
-                        >
-                          <Ban className="h-3 w-3" />
-                          {u.banned ? "Unban" : "Ban"}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {users.length === 0 && (
-                  <tr>
-                    <td
-                      colSpan={4}
-                      className="px-4 py-8 text-center text-sm"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      No users found.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      {tab === "doctor" && doctor && (
-        <section className="space-y-3">
-          {doctor.checks.map((chk) => (
-            <div
-              key={chk.check}
-              className="rounded-xl border p-4"
-              style={{ background: "var(--bg-card)", borderColor: "var(--border-subtle)" }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-sm font-semibold">{chk.check}</span>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold uppercase ${
-                    chk.status === "pass"
-                      ? "bg-emerald-500/15 text-emerald-500"
-                      : chk.status === "warn"
-                        ? "bg-amber-500/15 text-amber-500"
-                        : "bg-red-500/15 text-red-500"
-                  }`}
-                >
-                  {chk.status}
-                </span>
-              </div>
-              <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
-                {chk.message}
-              </p>
-              {chk.fix && (
-                <pre className="mt-2 overflow-x-auto rounded-lg bg-zinc-950 p-2.5 text-xs text-zinc-100">
-                  <code>{chk.fix}</code>
-                </pre>
-              )}
-            </div>
-          ))}
-        </section>
-      )}
-
-      {tab === "audit" && (
-        <div
-          className="overflow-x-auto rounded-xl border"
-          style={{ background: "var(--bg-card)", borderColor: "var(--border-subtle)" }}
+      {/* Main Content Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Mobile & Tablet Sticky Header + Horizontal Pill Nav */}
+        <header
+          className="sticky top-0 z-20 border-b backdrop-blur-md lg:hidden"
+          style={{
+            background: "color-mix(in srgb, var(--bg-surface) 90%, transparent)",
+            borderColor: "var(--border-subtle)",
+          }}
         >
-          <table className="w-full text-left text-xs">
-            <thead
-              className="border-b uppercase"
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                style={{ background: "var(--brand-accent)", color: "var(--brand-ink)" }}
+              >
+                <Shield className="h-4 w-4" />
+              </div>
+              <span className="truncate text-sm font-semibold tracking-tight">
+                {config.brandName} Admin
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {config.devInboxEnabled && (
+                <a
+                  href="/__dev/emails"
+                  className="ea-btn-secondary h-10 !min-h-0 px-2.5 font-mono text-xs"
+                >
+                  Inbox
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={onBackToAuth}
+                className="ea-btn-secondary h-10 !min-h-0 px-2.5 text-xs"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Account
+              </button>
+              <ThemeToggle />
+            </div>
+          </div>
+
+          <nav
+            className="flex gap-1.5 overflow-x-auto px-4 pb-3"
+            aria-label="Admin sections"
+          >
+            {NAV_ITEMS.map(({ id, shortLabel, Icon }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition cursor-pointer"
+                  style={{
+                    background: active ? "var(--brand-accent)" : "var(--bg-muted)",
+                    color: active ? "var(--brand-ink)" : "var(--text-primary)",
+                    borderColor: active ? "var(--brand-accent)" : "var(--border-subtle)",
+                  }}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {shortLabel}
+                  {id === "doctor" && warningCount > 0 && (
+                    <span
+                      className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
+                      style={{
+                        background: active ? "rgba(0,0,0,0.14)" : "rgba(245, 158, 11, 0.2)",
+                        color: active ? "var(--brand-ink)" : "#d97706",
+                      }}
+                    >
+                      {warningCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </header>
+
+        {/* Desktop Content Top Bar */}
+        <div
+          className="hidden items-center justify-between border-b px-8 py-5 lg:flex"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <div>
+            <h1 className="text-lg font-semibold tracking-tight">{activeNav.label}</h1>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
+              {activeNav.description}
+            </p>
+          </div>
+          <ThemeToggle />
+        </div>
+
+        {/* Page Body */}
+        <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {/* Mobile Section Title */}
+          <div className="mb-5 lg:hidden">
+            <h1 className="text-lg font-semibold tracking-tight">{activeNav.label}</h1>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
+              {activeNav.description}
+            </p>
+          </div>
+
+          {/* First-Run Onboarding Callout Banner */}
+          {!dismissedBanner && doctor && warningCount > 0 && tab !== "doctor" && (
+            <div
+              className="mb-6 flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"
               style={{
-                background: "var(--bg-muted)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-secondary)",
+                background: "color-mix(in srgb, var(--brand-accent) 8%, var(--bg-surface))",
+                borderColor: "color-mix(in srgb, var(--brand-accent) 30%, var(--border-subtle))",
               }}
             >
-              <tr>
-                <th className="px-4 py-3">Time</th>
-                <th className="px-4 py-3">Event</th>
-                <th className="px-4 py-3">Actor</th>
-                <th className="px-4 py-3">Edge</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.map((entry) => (
-                <tr
-                  key={entry.id}
-                  className="border-b last:border-b-0"
-                  style={{ borderColor: "var(--border-subtle)" }}
+              <div className="flex items-start gap-3">
+                <ShieldAlert
+                  className="mt-0.5 h-5 w-5 shrink-0"
+                  style={{ color: "var(--brand-accent)" }}
+                />
+                <div className="text-xs leading-relaxed">
+                  <div className="font-semibold">
+                    {warningCount} production setup recommendation{warningCount === 1 ? "" : "s"}
+                  </div>
+                  <p className="mt-0.5" style={{ color: "var(--text-secondary)" }}>
+                    Review email delivery, OAuth providers, and Turnstile protection before going live.
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab("doctor")}
+                  className="ea-btn-primary min-h-[36px] px-3 text-xs"
                 >
-                  <td className="px-4 py-2.5 font-mono">{entry.createdAt}</td>
-                  <td className="px-4 py-2.5 font-mono font-medium">{entry.event}</td>
-                  <td className="px-4 py-2.5">
-                    {entry.actorType} {entry.userId ? `(${entry.userId.slice(0, 8)}…)` : ""}
-                  </td>
-                  <td className="px-4 py-2.5 font-mono">
-                    {[entry.country, entry.colo].filter(Boolean).join(" / ") || "local"}
-                  </td>
-                </tr>
-              ))}
-              {logs.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="px-4 py-8 text-center" style={{ color: "var(--text-secondary)" }}>
-                    No audit events recorded yet.
-                  </td>
-                </tr>
+                  Open Doctor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedBanner(true)}
+                  className="ea-btn-secondary min-h-[36px] px-2.5 text-xs"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="mb-5 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-600 dark:text-red-400"
+            >
+              {error}
+            </div>
+          )}
+
+          {/* CONNECT TAB */}
+          {tab === "connect" && <ConnectAppPanel onToast={onToast} />}
+
+          {/* USERS TAB */}
+          {tab === "users" && (
+            <section className="space-y-5">
+              {/* Compact Metrics Strip */}
+              <div className="grid grid-cols-3 gap-3">
+                {[
+                  { label: "Loaded users", value: userStats.total },
+                  { label: "Verified", value: userStats.verified },
+                  { label: "Admins", value: userStats.admins },
+                ].map((stat) => (
+                  <div key={stat.label} className="ea-card rounded-xl px-4 py-3">
+                    <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                      {stat.label}
+                    </div>
+                    <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+                      {stat.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Search & Refresh Bar */}
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <div className="relative flex-1">
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2"
+                    style={{ color: "var(--text-tertiary)" }}
+                  />
+                  <input
+                    type="search"
+                    enterKeyHint="search"
+                    aria-label="Search users"
+                    placeholder="Search users by email or name..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="ea-input pl-10"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadTab()}
+                  className="ea-btn-secondary min-h-[44px] px-4"
+                >
+                  <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                  Refresh
+                </button>
+              </div>
+
+              {loading && users.length === 0 ? (
+                <div className="space-y-2.5">
+                  <div className="ea-skeleton h-16 w-full rounded-xl" />
+                  <div className="ea-skeleton h-16 w-full rounded-xl" />
+                  <div className="ea-skeleton h-16 w-full rounded-xl" />
+                </div>
+              ) : (
+                <>
+                  {/* Desktop Table */}
+                  <div className="ea-card hidden overflow-x-auto rounded-2xl md:block">
+                    <table className="w-full text-left text-sm">
+                      <thead
+                        className="border-b text-[11px] font-semibold uppercase tracking-wider"
+                        style={{
+                          background: "var(--bg-muted)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        <tr>
+                          <th className="px-4 py-3">User</th>
+                          <th className="px-4 py-3">Role</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {users.map((u) => {
+                          const isSelf = u.id === currentUserId;
+                          const nextRole = u.role === "admin" ? "user" : "admin";
+                          return (
+                            <tr
+                              key={u.id}
+                              className="border-b last:border-b-0"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              <td className="px-4 py-3.5">
+                                <div className="flex items-center gap-3">
+                                  <div
+                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                                    style={{
+                                      background: "var(--bg-muted)",
+                                      color: "var(--text-primary)",
+                                    }}
+                                  >
+                                    {getInitials(u.name, u.email)}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 font-medium">
+                                      <span className="truncate">{u.name || "Unnamed"}</span>
+                                      {isSelf && (
+                                        <span
+                                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                                          style={{
+                                            background: "var(--bg-muted)",
+                                            color: "var(--text-secondary)",
+                                          }}
+                                        >
+                                          You
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div
+                                      className="truncate text-xs"
+                                      style={{ color: "var(--text-secondary)" }}
+                                    >
+                                      {u.email}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-4 py-3.5">
+                                <span
+                                  className="inline-flex rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase"
+                                  style={{
+                                    background:
+                                      u.role === "admin"
+                                        ? "color-mix(in srgb, var(--brand-accent) 16%, transparent)"
+                                        : "var(--bg-muted)",
+                                    color:
+                                      u.role === "admin"
+                                        ? "var(--brand-accent-text)"
+                                        : "var(--text-secondary)",
+                                  }}
+                                >
+                                  {u.role}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3.5 text-xs">
+                                {u.banned ? (
+                                  <span className="inline-flex rounded-full bg-red-500/15 px-2.5 py-0.5 font-medium text-red-600 dark:text-red-400">
+                                    Banned
+                                  </span>
+                                ) : u.emailVerified ? (
+                                  <span className="inline-flex rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
+                                    Verified
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex rounded-full bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-700 dark:text-amber-400">
+                                    Unverified
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3.5 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isSelf && u.role === "admin"}
+                                    title={
+                                      isSelf && u.role === "admin"
+                                        ? "Cannot demote your own account"
+                                        : nextRole === "admin"
+                                          ? "Promote to admin"
+                                          : "Demote to user"
+                                    }
+                                    onClick={() =>
+                                      setPendingAction({ kind: "role", user: u, nextRole })
+                                    }
+                                    className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
+                                  >
+                                    {nextRole === "admin" ? (
+                                      <UserCheck className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <UserMinus className="h-3.5 w-3.5" />
+                                    )}
+                                    {nextRole === "admin" ? "Promote" : "Demote"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPendingAction({ kind: "revoke", user: u })}
+                                    className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
+                                  >
+                                    <KeyRound className="h-3.5 w-3.5" />
+                                    Revoke
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isSelf}
+                                    title={isSelf ? "Cannot ban your own account" : undefined}
+                                    onClick={() => setPendingAction({ kind: "ban", user: u })}
+                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-[10px] border px-2.5 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-40 dark:text-red-400 cursor-pointer disabled:cursor-not-allowed"
+                                    style={{ borderColor: "var(--border-subtle)" }}
+                                  >
+                                    <Ban className="h-3.5 w-3.5" />
+                                    {u.banned ? "Unban" : "Ban"}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {users.length === 0 && (
+                          <tr>
+                            <td
+                              colSpan={4}
+                              className="px-4 py-10 text-center text-sm"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              No users match your search.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Mobile Card Stack */}
+                  <div className="space-y-3 md:hidden">
+                    {users.map((u) => {
+                      const isSelf = u.id === currentUserId;
+                      const nextRole = u.role === "admin" ? "user" : "admin";
+                      return (
+                        <article key={u.id} className="ea-card rounded-2xl p-4">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                                style={{ background: "var(--bg-muted)" }}
+                              >
+                                {getInitials(u.name, u.email)}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-semibold">
+                                  {u.name || "Unnamed"} {isSelf ? "(You)" : ""}
+                                </div>
+                                <div
+                                  className="truncate text-xs"
+                                  style={{ color: "var(--text-secondary)" }}
+                                >
+                                  {u.email}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+                            <span
+                              className="rounded-full px-2 py-0.5 font-mono font-semibold uppercase"
+                              style={{
+                                background:
+                                  u.role === "admin"
+                                    ? "color-mix(in srgb, var(--brand-accent) 16%, transparent)"
+                                    : "var(--bg-muted)",
+                                color:
+                                  u.role === "admin"
+                                    ? "var(--brand-accent-text)"
+                                    : "var(--text-secondary)",
+                              }}
+                            >
+                              {u.role}
+                            </span>
+                            {u.banned ? (
+                              <span className="rounded-full bg-red-500/15 px-2 py-0.5 font-medium text-red-600 dark:text-red-400">
+                                Banned
+                              </span>
+                            ) : u.emailVerified ? (
+                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
+                                Verified
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-400">
+                                Unverified
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-4 grid grid-cols-3 gap-2">
+                            <button
+                              type="button"
+                              disabled={isSelf && u.role === "admin"}
+                              onClick={() =>
+                                setPendingAction({ kind: "role", user: u, nextRole })
+                              }
+                              className="ea-btn-secondary min-h-[40px] px-2 text-xs"
+                            >
+                              {nextRole === "admin" ? "Promote" : "Demote"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingAction({ kind: "revoke", user: u })}
+                              className="ea-btn-secondary min-h-[40px] px-2 text-xs"
+                            >
+                              Revoke
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSelf}
+                              onClick={() => setPendingAction({ kind: "ban", user: u })}
+                              className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-[10px] border px-2 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-40 dark:text-red-400 cursor-pointer disabled:cursor-not-allowed"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                            >
+                              {u.banned ? "Unban" : "Ban"}
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                    {users.length === 0 && (
+                      <div
+                        className="ea-card rounded-2xl p-8 text-center text-sm"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        No users match your search.
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
-            </tbody>
-          </table>
-        </div>
-      )}
+            </section>
+          )}
+
+          {/* DOCTOR TAB */}
+          {tab === "doctor" && (
+            <section className="space-y-5">
+              {loading && !doctor ? (
+                <div className="space-y-3">
+                  <div className="ea-skeleton h-20 w-full rounded-2xl" />
+                  <div className="ea-skeleton h-24 w-full rounded-2xl" />
+                  <div className="ea-skeleton h-24 w-full rounded-2xl" />
+                </div>
+              ) : doctor ? (
+                <>
+                  {/* Runtime Configuration Summary */}
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    {[
+                      { label: "Email transport", value: doctor.transport.email },
+                      { label: "Password hasher", value: doctor.transport.passwordHasher },
+                      {
+                        label: "Edge rate limit",
+                        value: doctor.transport.rateLimitBinding ? "Active" : "Optional",
+                      },
+                      {
+                        label: "Turnstile WAF",
+                        value: doctor.transport.turnstile ? "Active" : "Off",
+                      },
+                    ].map((item) => (
+                      <div key={item.label} className="ea-card rounded-xl p-3.5">
+                        <div
+                          className="text-[11px] font-medium"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {item.label}
+                        </div>
+                        <div className="mt-1 truncate font-mono text-xs font-semibold">
+                          {item.value}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Diagnostic Checks */}
+                  <div className="space-y-3">
+                    {doctor.checks.map((chk) => (
+                      <article key={chk.check} className="ea-card rounded-2xl p-4 sm:p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            {chk.status === "pass" ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                            ) : chk.status === "warn" ? (
+                              <AlertTriangle className="h-4 w-4 text-amber-500" />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-red-500" />
+                            )}
+                            <span className="font-mono text-sm font-semibold">{chk.check}</span>
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase ${
+                              chk.status === "pass"
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                                : chk.status === "warn"
+                                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+                                  : "bg-red-500/15 text-red-600 dark:text-red-400"
+                            }`}
+                          >
+                            {chk.status}
+                          </span>
+                        </div>
+                        <p
+                          className="mt-2 text-sm leading-relaxed"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {chk.message}
+                        </p>
+                        {chk.fix && (
+                          <pre className="mt-3 overflow-x-auto rounded-xl bg-[#0d0e12] p-3 font-mono text-xs text-zinc-100">
+                            <code>{chk.fix}</code>
+                          </pre>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+            </section>
+          )}
+
+          {/* AUDIT LOGS TAB */}
+          {tab === "audit" && (
+            <section className="space-y-4">
+              {loading && logs.length === 0 ? (
+                <div className="space-y-2.5">
+                  <div className="ea-skeleton h-14 w-full rounded-xl" />
+                  <div className="ea-skeleton h-14 w-full rounded-xl" />
+                  <div className="ea-skeleton h-14 w-full rounded-xl" />
+                </div>
+              ) : (
+                <>
+                  {/* Desktop Audit Table */}
+                  <div className="ea-card hidden overflow-x-auto rounded-2xl md:block">
+                    <table className="w-full text-left text-xs">
+                      <thead
+                        className="border-b text-[11px] font-semibold uppercase tracking-wider"
+                        style={{
+                          background: "var(--bg-muted)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        <tr>
+                          <th className="px-4 py-3">Time</th>
+                          <th className="px-4 py-3">Event</th>
+                          <th className="px-4 py-3">Actor</th>
+                          <th className="px-4 py-3">Edge</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {logs.map((entry) => (
+                          <tr
+                            key={entry.id}
+                            className="border-b last:border-b-0"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            <td
+                              className="whitespace-nowrap px-4 py-3 font-mono"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {formatShortTime(entry.createdAt)}
+                            </td>
+                            <td className="px-4 py-3 font-mono font-semibold">{entry.event}</td>
+                            <td className="px-4 py-3">
+                              {entry.actorType}{" "}
+                              {entry.userId ? (
+                                <span
+                                  className="font-mono"
+                                  style={{ color: "var(--text-tertiary)" }}
+                                >
+                                  ({entry.userId.slice(0, 8)}…)
+                                </span>
+                              ) : null}
+                            </td>
+                            <td
+                              className="whitespace-nowrap px-4 py-3 font-mono"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {[entry.country, entry.colo].filter(Boolean).join(" / ") || "local"}
+                            </td>
+                          </tr>
+                        ))}
+                        {logs.length === 0 && (
+                          <tr>
+                            <td
+                              colSpan={4}
+                              className="px-4 py-10 text-center text-sm"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              No audit events recorded yet.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Mobile Audit Cards */}
+                  <div className="space-y-2.5 md:hidden">
+                    {logs.map((entry) => (
+                      <article key={entry.id} className="ea-card rounded-xl p-3.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold">{entry.event}</span>
+                          <span
+                            className="font-mono text-[11px]"
+                            style={{ color: "var(--text-tertiary)" }}
+                          >
+                            {[entry.country, entry.colo].filter(Boolean).join(" / ") || "local"}
+                          </span>
+                        </div>
+                        <div
+                          className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <span>
+                            {entry.actorType}
+                            {entry.userId ? ` · ${entry.userId.slice(0, 8)}…` : ""}
+                          </span>
+                          <span className="font-mono">{formatShortTime(entry.createdAt)}</span>
+                        </div>
+                      </article>
+                    ))}
+                    {logs.length === 0 && (
+                      <div
+                        className="ea-card rounded-2xl p-8 text-center text-sm"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        No audit events recorded yet.
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+        </main>
+      </div>
+
+      {/* Native <dialog> Confirmation Modal for Ban / Revoke / Role actions */}
+      <ConfirmDialog
+        open={Boolean(pendingAction && dialogCopy)}
+        title={dialogCopy?.title ?? ""}
+        description={dialogCopy?.description ?? ""}
+        confirmLabel={dialogCopy?.confirmLabel ?? "Confirm"}
+        tone={dialogCopy?.tone ?? "danger"}
+        busy={actionBusy}
+        onConfirm={() => void executePendingAction()}
+        onCancel={() => setPendingAction(null)}
+      />
     </div>
   );
 }
