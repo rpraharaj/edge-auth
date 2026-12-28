@@ -1,0 +1,36 @@
+{
+  "name": "edge-auth-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Drop-in, Cloudflare-native Better Auth 1.7+ service and composable edge primitives built for humans and AI agents",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rpraharaj/edge-auth.git"
+  },
+  "homepage": "https://github.com/rpraharaj/edge-auth#readme",
+  "bugs": {
+    "url": "https://github.com/rpraharaj/edge-auth/issues"
+  },
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "dev": "wrangler dev",
+    "dev:ui": "pnpm --filter @edge-auth/worker dev:ui",
+    "build": "pnpm --filter @edge-auth/cloudflare build && pnpm --filter @edge-auth/client build && pnpm --filter @edge-auth/worker build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @edge-auth/cloudflare test && pnpm --filter @edge-auth/client test && pnpm --filter @edge-auth/worker test",
+    "db:migrate:local": "wrangler d1 migrations apply edge-auth-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply edge-auth-db --remote",
+    "cf-typegen": "wrangler types apps/auth-worker/src/worker-configuration.d.ts",
+    "bundle:check": "node scripts/check-bundle.mjs",
+    "deploy": "pnpm build && wrangler d1 migrations apply edge-auth-db --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}

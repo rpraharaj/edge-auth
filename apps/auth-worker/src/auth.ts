@@ -1,0 +1,379 @@
+import { betterAuth } from "better-auth";
+import { admin, anonymous, bearer, emailOTP, jwt, magicLink } from "better-auth/plugins";
+import { apiKey } from "@better-auth/api-key";
+import { passkey } from "@better-auth/passkey";
+import {
+  createEmailSender,
+  createPbkdf2PasswordHasher,
+  dispatchLifecycleEvent,
+  getClientIp,
+  renderAuthEmail,
+  resolveTrustedOriginsForRequest,
+  type DevEmailRecord,
+} from "@edge-auth/cloudflare";
+import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
+import type { EdgeAuthEnv } from "./env.js";
+
+export async function recordAuditLog(
+  env: EdgeAuthEnv,
+  entry: {
+    event: string;
+    userId?: string | null;
+    actorType?: "human" | "agent";
+    request?: Request;
+    metadata?: Record<string, unknown>;
+  },
+): Promise<void> {
+  const cf = (entry.request as (Request & { cf?: { country?: string; colo?: string } }) | undefined)
+    ?.cf;
+  const ip = entry.request ? getClientIp(entry.request) : null;
+  const country = typeof cf?.country === "string" ? cf.country : null;
+  const colo = typeof cf?.colo === "string" ? cf.colo : null;
+  const now = new Date().toISOString();
+
+  // Structured redacted JSON log for Workers Logs / Traces
+  console.log(
+    JSON.stringify({
+      level: "info",
+      source: "edge-auth",
+      event: entry.event,
+      userId: entry.userId ?? null,
+      actorType: entry.actorType ?? "human",
+      country,
+      colo,
+      timestamp: now,
+    }),
+  );
+
+  try {
+    await env.DB.prepare(
+      `INSERT INTO "audit_log" ("id", "event", "userId", "actorType", "ipAddress", "country", "colo", "metadata", "createdAt")
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        crypto.randomUUID(),
+        entry.event,
+        entry.userId ?? null,
+        entry.actorType ?? "human",
+        ip,
+        country,
+        colo,
+        entry.metadata ? JSON.stringify(entry.metadata) : null,
+        now,
+      )
+      .run();
+  } catch {
+    // Audit write must never break primary auth flow
+  }
+}
+
+async function writeDevEmailToD1(env: EdgeAuthEnv, record: DevEmailRecord): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO "_edge_auth_dev_emails"
+     ("id", "recipient", "subject", "textBody", "htmlBody", "kind", "url", "otp", "createdAt")
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      record.id,
+      record.to.toLowerCase(),
+      record.subject,
+      record.text,
+      record.html,
+      record.kind,
+      record.url,
+      record.otp,
+      record.createdAt,
+    )
+    .run();
+}
+
+/**
+ * Per-invocation Better Auth 1.7+ factory.
+ * Enforces Cloudflare Workers best practice: zero module-level mutable request state.
+ */
+export function createAuth(
+  env: EdgeAuthEnv,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  request?: Request,
+) {
+  const config = resolveConfig(env, request);
+  const devInboxAllowed = isTripleGatedDevAllowed(env, request);
+
+  const emailSender = createEmailSender({
+    from: config.emailFrom,
+    cloudflareEmailBinding: env.EMAIL,
+    resendApiKey: env.RESEND_API_KEY?.trim() || undefined,
+    devInboxWriter: devInboxAllowed ? (record) => writeDevEmailToD1(env, record) : undefined,
+  });
+
+  const passwordHasher =
+    config.passwordHasher === "pbkdf2" ? createPbkdf2PasswordHasher() : undefined;
+
+  const schedule = (promise: Promise<unknown>): void => {
+    if (ctx) {
+      ctx.waitUntil(promise);
+    } else {
+      void promise.catch(() => {});
+    }
+  };
+
+  const maybePromoteVerifiedAdmin = async (user: {
+    id: string;
+    email: string;
+    emailVerified?: boolean | null;
+    role?: string | null;
+  }): Promise<void> => {
+    // SECURITY INVARIANT: Never promote unverified emails to admin!
+    if (user.emailVerified !== true) return;
+    if (user.role === "admin") return;
+    if (!config.adminEmails.has(user.email.toLowerCase())) return;
+
+    await env.DB.prepare(`UPDATE "user" SET "role" = 'admin', "updatedAt" = ? WHERE "id" = ?`)
+      .bind(new Date().toISOString(), user.id)
+      .run();
+
+    await recordAuditLog(env, {
+      event: "admin.bootstrapped",
+      userId: user.id,
+      request,
+    });
+  };
+
+  return betterAuth({
+    appName: config.brandName,
+    baseURL: config.baseUrl,
+    secret: config.secret,
+    database: env.DB,
+    trustedOrigins: resolveTrustedOriginsForRequest(
+      request,
+      config.trustedOriginPatterns,
+      config.baseUrl,
+    ),
+    emailAndPassword: {
+      enabled: config.passwordLogin,
+      requireEmailVerification: config.requireEmailVerification,
+      minPasswordLength: 8,
+      maxPasswordLength: 128,
+      ...(passwordHasher ? { password: passwordHasher } : {}),
+      async sendResetPassword({ user, url }) {
+        const rendered = renderAuthEmail({
+          brandName: config.brandName,
+          heading: "Reset your password",
+          body: `Hi ${user.name || "there"}, click the button below to reset your password.`,
+          ctaLabel: "Reset Password",
+          ctaUrl: url,
+        });
+        schedule(
+          emailSender.send({
+            to: user.email,
+            subject: `Reset your ${config.brandName} password`,
+            ...rendered,
+            meta: { kind: "reset-password", url },
+          }),
+        );
+      },
+    },
+    emailVerification: {
+      sendOnSignUp: config.hasRealEmailTransport || devInboxAllowed,
+      autoSignInAfterVerification: true,
+      async sendVerificationEmail({ user, url }) {
+        const rendered = renderAuthEmail({
+          brandName: config.brandName,
+          heading: "Verify your email",
+          body: `Welcome to ${config.brandName}! Confirm your email address to activate your account.`,
+          ctaLabel: "Verify Email",
+          ctaUrl: url,
+        });
+        schedule(
+          emailSender.send({
+            to: user.email,
+            subject: `Verify your ${config.brandName} email`,
+            ...rendered,
+            meta: { kind: "verify-email", url },
+          }),
+        );
+      },
+    },
+    socialProviders: config.socialProviders,
+    verification: {
+      storeInDatabase: true,
+    },
+    rateLimit: {
+      enabled: true,
+      storage: "database",
+      window: 60,
+      max: 60,
+      customRules: {
+        "/sign-in/email": { window: 60, max: 10 },
+        "/sign-up/email": { window: 60, max: 5 },
+        "/request-password-reset": { window: 60, max: 5 },
+        "/email-otp/send-verification-otp": { window: 60, max: 5 },
+        "/magic-link/send": { window: 60, max: 5 },
+      },
+    },
+    advanced: {
+      useSecureCookies: config.baseUrl.startsWith("https://"),
+      ...(config.cookieDomain
+        ? {
+            crossSubDomainCookies: {
+              enabled: true,
+              domain: config.cookieDomain,
+            },
+          }
+        : {}),
+      ipAddress: {
+        ipAddressHeaders: ["cf-connecting-ip"],
+      },
+      ...(ctx
+        ? {
+            backgroundTasks: {
+              handler: (promise: Promise<unknown>) => ctx.waitUntil(promise),
+            },
+          }
+        : {}),
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          before: async (user) => {
+            if (!config.allowSignup && !config.adminEmails.has(user.email.toLowerCase())) {
+              throw new Error("Sign-ups are currently disabled.");
+            }
+            if (config.allowedEmailDomains.size > 0 && !user.email.endsWith("@anonymous.local")) {
+              const domain = user.email.split("@")[1]?.toLowerCase() ?? "";
+              if (!config.allowedEmailDomains.has(domain)) {
+                throw new Error("Email domain is not allowed to register.");
+              }
+            }
+            return { data: user };
+          },
+          after: async (user) => {
+            schedule(maybePromoteVerifiedAdmin(user));
+            schedule(
+              recordAuditLog(env, {
+                event: "user.created",
+                userId: user.id,
+                request,
+              }),
+            );
+            dispatchLifecycleEvent({
+              webhookUrl: env.WEBHOOK_URL,
+              webhookSecret: env.WEBHOOK_SECRET,
+              queue: env.AUTH_EVENTS_QUEUE,
+              event: "user.created",
+              data: {
+                userId: user.id,
+                email: user.email,
+                name: user.name,
+                emailVerified: Boolean(user.emailVerified),
+              },
+              ctx,
+              isProduction: config.isProduction,
+            });
+          },
+        },
+        update: {
+          after: async (user) => {
+            schedule(maybePromoteVerifiedAdmin(user));
+            dispatchLifecycleEvent({
+              webhookUrl: env.WEBHOOK_URL,
+              webhookSecret: env.WEBHOOK_SECRET,
+              queue: env.AUTH_EVENTS_QUEUE,
+              event: "user.updated",
+              data: {
+                userId: user.id,
+                email: user.email,
+                name: user.name,
+                emailVerified: Boolean(user.emailVerified),
+              },
+              ctx,
+              isProduction: config.isProduction,
+            });
+          },
+        },
+        delete: {
+          after: async (user) => {
+            schedule(
+              recordAuditLog(env, {
+                event: "user.deleted",
+                userId: user.id,
+                request,
+              }),
+            );
+            dispatchLifecycleEvent({
+              webhookUrl: env.WEBHOOK_URL,
+              webhookSecret: env.WEBHOOK_SECRET,
+              queue: env.AUTH_EVENTS_QUEUE,
+              event: "user.deleted",
+              data: { userId: user.id },
+              ctx,
+              isProduction: config.isProduction,
+            });
+          },
+        },
+      },
+    },
+    plugins: [
+      admin(),
+      anonymous(),
+      bearer(),
+      magicLink({
+        async sendMagicLink({ email, url }) {
+          const rendered = renderAuthEmail({
+            brandName: config.brandName,
+            heading: "Your magic sign-in link",
+            body: `Click the link below to sign in to ${config.brandName}. This link expires shortly.`,
+            ctaLabel: "Sign In",
+            ctaUrl: url,
+          });
+          schedule(
+            emailSender.send({
+              to: email,
+              subject: `Sign in to ${config.brandName}`,
+              ...rendered,
+              meta: { kind: "magic-link", url },
+            }),
+          );
+        },
+      }),
+      emailOTP({
+        async sendVerificationOTP({ email, otp, type }) {
+          const rendered = renderAuthEmail({
+            brandName: config.brandName,
+            heading: "Your verification code",
+            body: `Use this one-time code to complete your ${type.replaceAll("-", " ")} request.`,
+            otp,
+          });
+          schedule(
+            emailSender.send({
+              to: email,
+              subject: `${otp} is your ${config.brandName} verification code`,
+              ...rendered,
+              meta: { kind: "otp", otp },
+            }),
+          );
+        },
+      }),
+      jwt({
+        jwks: {
+          // Ed25519 (EdDSA) executes in <1ms Web Crypto CPU (avoids RSA 2048 Free-Tier CPU timeouts!)
+          keyPairConfig: {
+            alg: "EdDSA",
+            crv: "Ed25519",
+          },
+        },
+      }),
+      apiKey({
+        defaultPrefix: "ea_",
+        enableMetadata: true,
+      }),
+      passkey({
+        rpID: config.passkeyRpId,
+        rpName: config.passkeyRpName,
+        origin: config.baseUrl,
+      }),
+    ],
+  });
+}
+
+export type EdgeAuthInstance = ReturnType<typeof createAuth>;

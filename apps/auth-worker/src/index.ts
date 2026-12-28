@@ -1,0 +1,227 @@
+import { Hono } from "hono";
+import {
+  checkEdgeRateLimit,
+  getClientIp,
+  isOriginAllowed,
+  readBoundedText,
+  verifyTurnstileToken,
+} from "@edge-auth/cloudflare";
+import { createAuth } from "./auth.js";
+import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
+import type { EdgeAuthEnv } from "./env.js";
+import { createAdminRoutes } from "./routes/admin.js";
+import { createDevInboxRoutes } from "./routes/dev-inbox.js";
+import { renderLlmsTxt } from "./routes/llms.js";
+
+export { EdgeAuthService } from "./rpc.js";
+
+const MAX_API_BODY_BYTES = 128 * 1024; // 128 KiB hard cap against memory exhaustion
+
+// Human browser auth mutations protected by Turnstile (never applied to agent API-key routes)
+const TURNSTILE_ACTION_BY_PATH: Record<string, string> = {
+  "/api/auth/sign-up/email": "signup",
+  "/api/auth/sign-in/email": "login",
+  "/api/auth/request-password-reset": "reset-password",
+  "/api/auth/magic-link/send": "magic-link",
+  "/api/auth/email-otp/send-verification-otp": "email-otp",
+};
+
+const app = new Hono<{ Bindings: EdgeAuthEnv }>();
+
+// Baseline hardening headers on all Worker responses
+app.use("*", async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+});
+
+// Strict origin-checked CORS for `/api/*`
+app.use("/api/*", async (c, next) => {
+  const origin = c.req.header("origin");
+  if (origin) {
+    try {
+      const config = resolveConfig(c.env, c.req.raw);
+      const allowedPatterns = [config.baseUrl, ...config.trustedOriginPatterns];
+      if (isOriginAllowed(origin, allowedPatterns)) {
+        c.header("Access-Control-Allow-Origin", origin);
+        c.header("Access-Control-Allow-Credentials", "true");
+        c.header(
+          "Access-Control-Allow-Headers",
+          "Content-Type, Authorization, X-API-Key, X-Turnstile-Token",
+        );
+        c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+        c.header("Vary", "Origin");
+      }
+    } catch {
+      // Fail closed if config invalid
+    }
+  }
+  if (c.req.method === "OPTIONS") {
+    return c.body(null, 204);
+  }
+  await next();
+});
+
+// Public health check — intentionally minimal (zero info disclosure!)
+app.get("/api/edge-auth/health", (c) => {
+  return c.json({ status: "ok" });
+});
+
+// Public runtime config for Hosted UI (zero secrets!)
+app.get("/api/edge-auth/config", (c) => {
+  const config = resolveConfig(c.env, c.req.raw);
+  return c.json({
+    brandName: config.brandName,
+    brandLogoUrl: config.brandLogoUrl ?? null,
+    brandAccentColor: config.brandAccentColor,
+    hostedUiEnabled: config.hostedUiEnabled,
+    passwordLogin: config.passwordLogin,
+    allowSignup: config.allowSignup,
+    socialProviders: Object.keys(config.socialProviders),
+    passkeys: true,
+    magicLink: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
+    emailOtp: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
+    turnstileSiteKey: config.turnstile.enabled ? config.turnstile.siteKey : null,
+    devInboxEnabled: isTripleGatedDevAllowed(c.env, c.req.raw),
+  });
+});
+
+// Standard OIDC / JWKS discovery alias at root `/.well-known/jwks.json`
+app.get("/.well-known/jwks.json", async (c) => {
+  const auth = createAuth(c.env, c.executionCtx, c.req.raw);
+  const jwksReq = new Request(new URL("/api/auth/jwks", c.req.url), {
+    method: "GET",
+    headers: c.req.raw.headers,
+  });
+  const res = await auth.handler(jwksReq);
+  const out = new Response(res.body, res);
+  out.headers.set("Cache-Control", "public, max-age=300");
+  return out;
+});
+
+// Toggleable public `/llms.txt` for coding agents
+app.get("/llms.txt", (c) => {
+  const config = resolveConfig(c.env, c.req.raw);
+  if (!config.publicLlmsTxt) {
+    return c.text("Not found", 404);
+  }
+  return c.text(renderLlmsTxt(config), 200, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "public, max-age=300",
+  });
+});
+
+// Admin-gated management & diagnostics routes (`/api/edge-auth/admin/*` + `/api/edge-auth/doctor`)
+const adminRoutes = createAdminRoutes();
+app.route("/api/edge-auth/admin", adminRoutes);
+app.get("/api/edge-auth/doctor", (c) => {
+  const forwarded = new Request(new URL("/doctor", c.req.url), c.req.raw);
+  return adminRoutes.fetch(forwarded, c.env, c.executionCtx);
+});
+
+// Triple-gated Dev Email Inbox routes (`/__dev/emails/*`)
+app.route("/__dev/emails", createDevInboxRoutes());
+
+// Better Auth core handler with Layer-1 flood shield, body bounds, and Turnstile enforcement
+app.all("/api/auth/*", async (c) => {
+  const config = resolveConfig(c.env, c.req.raw);
+  const pathname = new URL(c.req.url).pathname;
+
+  // Enforce bounded request body on write methods
+  let rawBodyText: string | undefined;
+  if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+    const bounded = await readBoundedText(c.req.raw.clone(), MAX_API_BODY_BYTES);
+    if (!bounded.ok) {
+      return c.json({ error: "EDGE_AUTH_PAYLOAD_TOO_LARGE" }, 413);
+    }
+    rawBodyText = bounded.text;
+
+    // Layer-1 zero-D1-write flood shield via Workers Rate Limiting binding
+    const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
+    const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `auth:${ip}:${pathname}`);
+    if (!rl.allowed) {
+      return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, {
+        "Retry-After": "60",
+      });
+    }
+
+    // Canonical Turnstile Siteverify on human browser auth mutations only
+    const expectedAction = TURNSTILE_ACTION_BY_PATH[pathname];
+    if (expectedAction && config.turnstile.enabled && config.turnstile.secret) {
+      let token = c.req.header("x-turnstile-token") ?? null;
+      if (!token && rawBodyText) {
+        try {
+          const parsed = JSON.parse(rawBodyText) as Record<string, unknown>;
+          if (typeof parsed["cf-turnstile-response"] === "string") {
+            token = parsed["cf-turnstile-response"];
+          } else if (typeof parsed.turnstileToken === "string") {
+            token = parsed.turnstileToken;
+          }
+        } catch {
+          // Non-JSON body
+        }
+      }
+
+      const verify = await verifyTurnstileToken({
+        secret: config.turnstile.secret,
+        token,
+        expectedAction,
+        expectedHostnames: config.turnstile.hostnames,
+        remoteIp: ip !== "unknown" ? ip : undefined,
+      });
+
+      if (!verify.ok) {
+        return c.json({ error: "EDGE_AUTH_TURNSTILE_FAILED" }, 403);
+      }
+    }
+  }
+
+  const auth = createAuth(c.env, c.executionCtx, c.req.raw);
+  return auth.handler(c.req.raw);
+});
+
+// Static Assets fallback for Hosted Login UI & Admin Dashboard
+app.all("*", async (c) => {
+  try {
+    const config = resolveConfig(c.env, c.req.raw);
+    if (!config.hostedUiEnabled) {
+      return c.json({ error: "Not found" }, 404);
+    }
+  } catch {
+    return c.json({ error: "Service misconfigured" }, 500);
+  }
+
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.json({ error: "Not found" }, 404);
+});
+
+// Fail-closed global error handler (never leaks stack traces or internal SQL errors)
+app.onError((err, c) => {
+  console.error(
+    JSON.stringify({
+      level: "error",
+      source: "edge-auth",
+      event: "unhandled_error",
+      path: new URL(c.req.url).pathname,
+      message: err instanceof Error ? err.message : "Unknown error",
+    }),
+  );
+  return c.json({ error: "EDGE_AUTH_INTERNAL_ERROR" }, 500);
+});
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: EdgeAuthEnv, ctx: ExecutionContext) {
+    const nowIso = new Date().toISOString();
+    ctx.waitUntil(
+      Promise.all([
+        env.DB.prepare(`DELETE FROM "session" WHERE "expiresAt" <= ?`).bind(nowIso).run(),
+        env.DB.prepare(`DELETE FROM "verification" WHERE "expiresAt" <= ?`).bind(nowIso).run(),
+      ]),
+    );
+  },
+} satisfies ExportedHandler<EdgeAuthEnv>;

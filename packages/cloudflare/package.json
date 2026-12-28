@@ -1,0 +1,39 @@
+{
+  "name": "@edge-auth/cloudflare",
+  "version": "0.1.0",
+  "description": "Hardened Cloudflare-native primitives for Better Auth 1.7+: Free-Tier Web Crypto PBKDF2, Turnstile Siteverify, Rate Limiting, Email Service, Webhooks, and optional fixed-shard SQLite Durable Object storage",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rpraharaj/edge-auth.git",
+    "directory": "packages/cloudflare"
+  },
+  "keywords": ["better-auth", "cloudflare", "cloudflare-workers", "d1", "turnstile", "auth", "durable-objects"],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./do": {
+      "types": "./dist/do/index.d.ts",
+      "import": "./dist/do/index.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@cloudflare/workers-types": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@cloudflare/workers-types": {
+      "optional": true
+    }
+  }
+}

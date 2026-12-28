@@ -1,0 +1,68 @@
+import type {
+  CloudflareSendEmailBinding,
+  WebhookQueueBinding,
+  WorkersRateLimitBinding,
+} from "@edge-auth/cloudflare";
+
+export interface EdgeAuthEnv {
+  // Required Cloudflare Bindings
+  DB: D1Database;
+  ASSETS?: Fetcher;
+
+  // Optional Cloudflare Bindings
+  AUTH_RATE_LIMITER?: WorkersRateLimitBinding;
+  EMAIL?: CloudflareSendEmailBinding;
+  AUTH_EVENTS_QUEUE?: WebhookQueueBinding;
+
+  // Required Secrets / Core Config
+  BETTER_AUTH_SECRET?: string;
+  BETTER_AUTH_SECRETS?: string;
+  BETTER_AUTH_URL?: string;
+  TRUSTED_ORIGINS?: string;
+  COOKIE_DOMAIN?: string;
+
+  // Admin & Access Policies
+  ADMIN_EMAILS?: string;
+  ALLOW_SIGNUP?: string;
+  ALLOWED_EMAIL_DOMAINS?: string;
+  PASSWORD_LOGIN?: string;
+  PASSWORD_HASHER?: string;
+  REQUIRE_EMAIL_VERIFICATION?: string;
+
+  // UI, Branding & Discovery Toggles
+  HOSTED_UI_ENABLED?: string;
+  PUBLIC_LLMS_TXT?: string;
+  BRAND_NAME?: string;
+  BRAND_LOGO_URL?: string;
+  BRAND_ACCENT_COLOR?: string;
+  PASSKEY_RP_ID?: string;
+  PASSKEY_RP_NAME?: string;
+
+  // Dev Mode (triple-gated: requires build flag + env var + loopback host)
+  EDGE_AUTH_DEV_MODE?: string;
+
+  // Social OAuth Providers (auto-enabled when both ID + secret exist)
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  APPLE_CLIENT_ID?: string;
+  APPLE_CLIENT_SECRET?: string;
+  MICROSOFT_CLIENT_ID?: string;
+  MICROSOFT_CLIENT_SECRET?: string;
+  DISCORD_CLIENT_ID?: string;
+  DISCORD_CLIENT_SECRET?: string;
+
+  // Turnstile Bot Protection
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET?: string;
+  TURNSTILE_HOSTNAMES?: string;
+
+  // Email
+  EMAIL_FROM?: string;
+  RESEND_API_KEY?: string;
+
+  // Lifecycle Webhooks
+  WEBHOOK_URL?: string;
+  WEBHOOK_SECRET?: string;
+}

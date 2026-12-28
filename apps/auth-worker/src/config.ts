@@ -1,0 +1,218 @@
+import {
+  isPublicSuffixCookieDomain,
+  parseTrustedOrigins,
+  parseTurnstileHostnames,
+} from "@edge-auth/cloudflare";
+import type { EdgeAuthEnv } from "./env.js";
+
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+export interface ResolvedEdgeAuthConfig {
+  secret: string;
+  baseUrl: string;
+  isProduction: boolean;
+  isDevModeFlag: boolean;
+  trustedOriginPatterns: string[];
+  cookieDomain?: string;
+  cookieDomainIgnoredPsl: boolean;
+  adminEmails: Set<string>;
+  allowSignup: boolean;
+  allowedEmailDomains: Set<string>;
+  passwordLogin: boolean;
+  passwordHasher: "pbkdf2" | "scrypt";
+  requireEmailVerification: boolean;
+  hostedUiEnabled: boolean;
+  publicLlmsTxt: boolean;
+  brandName: string;
+  brandLogoUrl?: string;
+  brandAccentColor: string;
+  passkeyRpId?: string;
+  passkeyRpName: string;
+  turnstile: {
+    enabled: boolean;
+    siteKey?: string;
+    secret?: string;
+    hostnames: string[];
+  };
+  socialProviders: Record<string, { clientId: string; clientSecret: string }>;
+  emailFrom?: string;
+  hasRealEmailTransport: boolean;
+}
+
+function parseBool(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined || value.trim() === "") return fallback;
+  const v = value.trim().toLowerCase();
+  if (v === "true" || v === "1" || v === "yes") return true;
+  if (v === "false" || v === "0" || v === "no") return false;
+  return fallback;
+}
+
+function parseCsvSet(value: string | undefined): Set<string> {
+  if (!value) return new Set();
+  return new Set(
+    value
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+/**
+ * Checks whether a hostname is strictly a local loopback host.
+ */
+export function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.toLowerCase());
+}
+
+/**
+ * Triple-gate invariant for `/__dev/*` routes and dev email inbox:
+ * 1. Env explicitly sets `EDGE_AUTH_DEV_MODE === "true"`
+ * 2. Configured `BETTER_AUTH_URL` (if set) is strictly loopback
+ * 3. Incoming request hostname is strictly `localhost` or `127.0.0.1` (never `*.workers.dev` or custom domains)
+ */
+export function isTripleGatedDevAllowed(env: EdgeAuthEnv, request?: Request): boolean {
+  if (env.EDGE_AUTH_DEV_MODE?.trim().toLowerCase() !== "true") {
+    return false;
+  }
+
+  if (env.BETTER_AUTH_URL) {
+    try {
+      const configuredHost = new URL(env.BETTER_AUTH_URL).hostname;
+      if (!isLoopbackHostname(configuredHost)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  if (request) {
+    try {
+      const reqHost = new URL(request.url).hostname;
+      if (!isLoopbackHostname(reqHost)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdgeAuthConfig {
+  const secret = env.BETTER_AUTH_SECRET?.trim() ?? "";
+  if (secret.length < 32) {
+    throw new Error(
+      "EDGE_AUTH_MISCONFIGURED: BETTER_AUTH_SECRET must be set and at least 32 characters.",
+    );
+  }
+
+  const devAllowed = isTripleGatedDevAllowed(env, request);
+  const isProduction = !devAllowed;
+
+  let baseUrl = env.BETTER_AUTH_URL?.trim().replace(/\/+$/, "") ?? "";
+  if (!baseUrl) {
+    if (devAllowed && request) {
+      baseUrl = new URL(request.url).origin;
+    } else {
+      throw new Error(
+        "EDGE_AUTH_MISCONFIGURED: BETTER_AUTH_URL must be explicitly set in production to prevent Host-header poisoning.",
+      );
+    }
+  }
+
+  // Validate canonical baseUrl
+  let parsedBase: URL;
+  try {
+    parsedBase = new URL(baseUrl);
+  } catch {
+    throw new Error("EDGE_AUTH_MISCONFIGURED: BETTER_AUTH_URL is not a valid URL.");
+  }
+
+  const rawCookieDomain = env.COOKIE_DOMAIN?.trim();
+  const cookieDomainIgnoredPsl = Boolean(
+    rawCookieDomain && isPublicSuffixCookieDomain(rawCookieDomain),
+  );
+  const cookieDomain =
+    rawCookieDomain && !cookieDomainIgnoredPsl ? rawCookieDomain : undefined;
+
+  const socialProviders: Record<string, { clientId: string; clientSecret: string }> = {};
+  const providerPairs: Array<[string, string | undefined, string | undefined]> = [
+    ["google", env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET],
+    ["github", env.GITHUB_CLIENT_ID, env.GITHUB_CLIENT_SECRET],
+    ["apple", env.APPLE_CLIENT_ID, env.APPLE_CLIENT_SECRET],
+    ["microsoft", env.MICROSOFT_CLIENT_ID, env.MICROSOFT_CLIENT_SECRET],
+    ["discord", env.DISCORD_CLIENT_ID, env.DISCORD_CLIENT_SECRET],
+  ];
+  for (const [name, clientId, clientSecret] of providerPairs) {
+    if (clientId?.trim() && clientSecret?.trim()) {
+      socialProviders[name] = {
+        clientId: clientId.trim(),
+        clientSecret: clientSecret.trim(),
+      };
+    }
+  }
+
+  const emailFrom = env.EMAIL_FROM?.trim() || undefined;
+  const hasRealEmailTransport = Boolean(
+    emailFrom && (env.EMAIL || env.RESEND_API_KEY?.trim()),
+  );
+
+  // Auto-require email verification only when a real email transport is configured
+  // (avoids day-1 lockout if user hasn't configured Resend/CF Email yet).
+  const requireEmailVerification = parseBool(
+    env.REQUIRE_EMAIL_VERIFICATION,
+    hasRealEmailTransport,
+  );
+
+  const turnstileSiteKey = env.TURNSTILE_SITE_KEY?.trim() || undefined;
+  const turnstileSecret = env.TURNSTILE_SECRET?.trim() || undefined;
+  const configuredTurnstileHostnames = parseTurnstileHostnames(env.TURNSTILE_HOSTNAMES, {
+    isProduction,
+  });
+  const turnstileHostnames =
+    configuredTurnstileHostnames.length > 0
+      ? configuredTurnstileHostnames
+      : isProduction
+        ? [parsedBase.hostname]
+        : [parsedBase.hostname, "localhost", "127.0.0.1"];
+
+  const passwordHasher =
+    env.PASSWORD_HASHER?.trim().toLowerCase() === "scrypt" ? "scrypt" : "pbkdf2";
+
+  const accentRaw = env.BRAND_ACCENT_COLOR?.trim() ?? "#f6821f";
+  const brandAccentColor = /^#[0-9a-fA-F]{6}$/.test(accentRaw) ? accentRaw : "#f6821f";
+
+  return {
+    secret,
+    baseUrl: parsedBase.origin,
+    isProduction,
+    isDevModeFlag: env.EDGE_AUTH_DEV_MODE?.trim().toLowerCase() === "true",
+    trustedOriginPatterns: parseTrustedOrigins(env.TRUSTED_ORIGINS),
+    cookieDomain,
+    cookieDomainIgnoredPsl,
+    adminEmails: parseCsvSet(env.ADMIN_EMAILS),
+    allowSignup: parseBool(env.ALLOW_SIGNUP, true),
+    allowedEmailDomains: parseCsvSet(env.ALLOWED_EMAIL_DOMAINS),
+    passwordLogin: parseBool(env.PASSWORD_LOGIN, true),
+    passwordHasher,
+    requireEmailVerification,
+    hostedUiEnabled: parseBool(env.HOSTED_UI_ENABLED, true),
+    publicLlmsTxt: parseBool(env.PUBLIC_LLMS_TXT, true),
+    brandName: env.BRAND_NAME?.trim() || "edge-auth",
+    brandLogoUrl: env.BRAND_LOGO_URL?.trim() || undefined,
+    brandAccentColor,
+    passkeyRpId: env.PASSKEY_RP_ID?.trim() || parsedBase.hostname,
+    passkeyRpName: env.PASSKEY_RP_NAME?.trim() || env.BRAND_NAME?.trim() || "edge-auth",
+    turnstile: {
+      enabled: Boolean(turnstileSiteKey && turnstileSecret),
+      siteKey: turnstileSiteKey,
+      secret: turnstileSecret,
+      hostnames: turnstileHostnames,
+    },
+    socialProviders,
+    emailFrom,
+    hasRealEmailTransport,
+  };
+}

@@ -1,0 +1,14 @@
+{
+  "name": "example-hono-rpc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev -c ../../wrangler.jsonc -c ./wrangler.jsonc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@edge-auth/client": "workspace:*",
+    "hono": "^5.0.6"
+  }
+}

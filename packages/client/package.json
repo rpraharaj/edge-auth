@@ -1,0 +1,39 @@
+{
+  "name": "@edge-auth/client",
+  "version": "0.1.0",
+  "description": "Zero-dependency consumer SDK for edge-auth: Service Binding RPC client, 1st-party /api/auth/* proxy, Hono/Fetch middleware, stateless JWKS verifier, WebSocket tickets, and webhook verification",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rpraharaj/edge-auth.git",
+    "directory": "packages/client"
+  },
+  "keywords": ["better-auth", "cloudflare", "cloudflare-workers", "service-bindings", "jwks", "hono", "auth"],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./jwks": {
+      "types": "./dist/jwks.d.ts",
+      "import": "./dist/jwks.js"
+    }
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "hono": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "hono": {
+      "optional": true
+    }
+  }
+}

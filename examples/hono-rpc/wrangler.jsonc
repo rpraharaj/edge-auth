@@ -1,0 +1,11 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "example-hono-rpc",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-28",
+  "compatibility_flags": ["nodejs_compat"],
+  "services": [
+    { "binding": "AUTH", "service": "edge-auth", "entrypoint": "EdgeAuthService" },
+    { "binding": "AUTH_HTTP", "service": "edge-auth" }
+  ]
+}

@@ -1,0 +1,467 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+import type {
+  DoctorCheck,
+  DoctorReport,
+  EdgeAuthRpc,
+  EdgeAuthUser,
+  VerifiedApiKeyResult,
+  VerifiedIdentity,
+  VerifiedSessionResult,
+} from "@edge-auth/client";
+import {
+  dispatchLifecycleEvent,
+  signHmacSha256,
+  verifyHmacSha256,
+} from "@edge-auth/cloudflare";
+import { createAuth, recordAuditLog } from "./auth.js";
+import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
+import type { EdgeAuthEnv } from "./env.js";
+
+function toIso(value: Date | string | number | null | undefined): string {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return new Date(value).toISOString();
+  return new Date().toISOString();
+}
+
+function toBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(input: string): string | null {
+  try {
+    const padded =
+      input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<DoctorReport> {
+  const checks: DoctorCheck[] = [];
+
+  const secretLen = env.BETTER_AUTH_SECRET?.trim().length ?? 0;
+  checks.push(
+    secretLen >= 32
+      ? {
+          check: "better_auth_secret",
+          status: "pass",
+          message: "BETTER_AUTH_SECRET is configured with >= 32 characters.",
+        }
+      : {
+          check: "better_auth_secret",
+          status: "fail",
+          message: "BETTER_AUTH_SECRET is missing or shorter than 32 characters.",
+          fix: "openssl rand -base64 33 | npx wrangler secret put BETTER_AUTH_SECRET",
+        },
+  );
+
+  const devAllowed = isTripleGatedDevAllowed(env, request);
+  checks.push(
+    env.BETTER_AUTH_URL?.trim()
+      ? {
+          check: "better_auth_url",
+          status: "pass",
+          message: `BETTER_AUTH_URL is explicitly configured (${env.BETTER_AUTH_URL.trim()}).`,
+        }
+      : devAllowed
+        ? {
+            check: "better_auth_url",
+            status: "warn",
+            message: "BETTER_AUTH_URL is unset (allowed in local loopback dev only).",
+            fix: 'Set BETTER_AUTH_URL="https://auth.yourdomain.com" in wrangler.jsonc vars for production.',
+          }
+        : {
+            check: "better_auth_url",
+            status: "fail",
+            message: "BETTER_AUTH_URL must be explicitly set in production.",
+            fix: 'Set BETTER_AUTH_URL="https://auth.yourdomain.com" in wrangler.jsonc vars.',
+          },
+  );
+
+  // Check D1 binding & migrations
+  try {
+    const tables = await env.DB.prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user', 'session', 'account', 'verification', 'jwks', 'apikey', 'passkey', 'rateLimit', 'audit_log')`,
+    ).all<{ name: string }>();
+    const found = new Set((tables.results ?? []).map((r) => r.name));
+    const required = ["user", "session", "account", "verification", "jwks", "apikey", "passkey", "rateLimit", "audit_log"];
+    const missing = required.filter((t) => !found.has(t));
+    if (missing.length === 0) {
+      checks.push({
+        check: "d1_migrations",
+        status: "pass",
+        message: "All required Better Auth 1.7 + audit D1 tables are present.",
+      });
+    } else {
+      checks.push({
+        check: "d1_migrations",
+        status: "fail",
+        message: `Missing D1 tables: ${missing.join(", ")}`,
+        fix: "npx wrangler d1 migrations apply edge-auth-db --remote",
+      });
+    }
+  } catch {
+    checks.push({
+      check: "d1_migrations",
+      status: "fail",
+      message: "Unable to query D1 binding DB.",
+      fix: "Verify d1_databases binding 'DB' in wrangler.jsonc and run migrations.",
+    });
+  }
+
+  let emailTransport = "noop";
+  let passwordHasher = "pbkdf2";
+  let turnstileEnabled = false;
+  let enabledProviders: string[] = [];
+
+  try {
+    const cfg = resolveConfig(env, request);
+    passwordHasher = cfg.passwordHasher;
+    turnstileEnabled = cfg.turnstile.enabled;
+    enabledProviders = Object.keys(cfg.socialProviders);
+
+    if (cfg.emailFrom && env.EMAIL) emailTransport = "cloudflare-email-service";
+    else if (cfg.emailFrom && env.RESEND_API_KEY) emailTransport = "resend";
+    else if (devAllowed) emailTransport = "dev-inbox";
+
+    checks.push(
+      emailTransport === "noop"
+        ? {
+            check: "email_transport",
+            status: "warn",
+            message: "No production email transport configured; verification/reset emails will not send.",
+            fix: "Configure Cloudflare Email Service (send_email binding) or set RESEND_API_KEY + EMAIL_FROM.",
+          }
+        : {
+            check: "email_transport",
+            status: "pass",
+            message: `Email transport active: ${emailTransport}.`,
+          },
+    );
+
+    if (cfg.cookieDomainIgnoredPsl) {
+      checks.push({
+        check: "cookie_domain",
+        status: "warn",
+        message:
+          "COOKIE_DOMAIN targets a Public Suffix List domain (e.g. workers.dev) and was ignored. Use proxyAuth() for 1st-party cookies or attach a custom domain.",
+      });
+    }
+
+    checks.push(
+      cfg.adminEmails.size > 0
+        ? {
+            check: "admin_bootstrap",
+            status: "pass",
+            message: "ADMIN_EMAILS configured (promotes only after emailVerified === true).",
+          }
+        : {
+            check: "admin_bootstrap",
+            status: "warn",
+            message: "ADMIN_EMAILS is unset. Promote an admin via wrangler d1 execute if needed.",
+            fix: 'Set ADMIN_EMAILS="you@yourdomain.com" or run UPDATE "user" SET role=\'admin\' WHERE email=...;',
+          },
+    );
+
+    checks.push(
+      env.AUTH_RATE_LIMITER
+        ? {
+            check: "edge_rate_limit",
+            status: "pass",
+            message: "Workers Rate Limiting flood-shield binding is attached.",
+          }
+        : {
+            check: "edge_rate_limit",
+            status: "warn",
+            message: "AUTH_RATE_LIMITER binding not attached; relying on D1 rate limiter only.",
+          },
+    );
+  } catch (err) {
+    checks.push({
+      check: "config_validation",
+      status: "fail",
+      message: err instanceof Error ? err.message : "Configuration validation failed.",
+    });
+  }
+
+  return {
+    ok: checks.every((c) => c.status !== "fail"),
+    checkedAt: new Date().toISOString(),
+    transport: {
+      email: emailTransport,
+      passwordHasher,
+      rateLimitBinding: Boolean(env.AUTH_RATE_LIMITER),
+      turnstile: turnstileEnabled,
+    },
+    enabledProviders,
+    checks,
+  };
+}
+
+/**
+ * Private WorkerEntrypoint RPC surface for zero-hop Cloudflare Service Bindings.
+ * Never exposed on public HTTP routes.
+ */
+export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements EdgeAuthRpc {
+  async verifySession(headers: Record<string, string>): Promise<VerifiedSessionResult | null> {
+    const auth = createAuth(this.env, this.ctx);
+    const reqHeaders = new Headers();
+    for (const [k, v] of Object.entries(headers)) {
+      if (typeof v === "string") reqHeaders.set(k, v);
+    }
+
+    const result = await auth.api.getSession({
+      headers: reqHeaders,
+      returnHeaders: true,
+    });
+
+    if (!result?.response?.user || !result?.response?.session) {
+      return null;
+    }
+
+    const { user, session } = result.response;
+    const setCookieHeaders =
+      typeof result.headers?.getSetCookie === "function"
+        ? result.headers.getSetCookie()
+        : [];
+
+    const userRecord = user as typeof user & {
+      role?: string | null;
+      banned?: boolean | null;
+      isAnonymous?: boolean | null;
+    };
+
+    return {
+      user: {
+        id: userRecord.id,
+        email: userRecord.email,
+        name: userRecord.name,
+        image: userRecord.image ?? null,
+        emailVerified: Boolean(userRecord.emailVerified),
+        role: userRecord.role ?? "user",
+        banned: Boolean(userRecord.banned),
+        isAnonymous: Boolean(userRecord.isAnonymous),
+        createdAt: toIso(userRecord.createdAt),
+        updatedAt: toIso(userRecord.updatedAt),
+      },
+      session: {
+        id: session.id,
+        userId: session.userId,
+        expiresAt: toIso(session.expiresAt),
+        ipAddress: session.ipAddress ?? null,
+        userAgent: session.userAgent ?? null,
+      },
+      actorType: "human",
+      setCookieHeaders,
+    };
+  }
+
+  async verifyApiKey(
+    key: string,
+    options?: { requiredScopes?: string[] },
+  ): Promise<VerifiedApiKeyResult | null> {
+    if (!key || key.length > 512) return null;
+    const auth = createAuth(this.env, this.ctx);
+
+    const res = await auth.api.verifyApiKey({
+      body: { key },
+    });
+
+    if (!res?.valid || !res.key) {
+      return null;
+    }
+
+    const keyRecord = res.key as unknown as {
+      id: string;
+      referenceId?: string;
+      userId?: string;
+      name?: string | null;
+      permissions?: Record<string, string[]> | string | null;
+      metadata?: Record<string, unknown> | string | null;
+      expiresAt?: Date | string | null;
+    };
+
+    // Extract flat scopes from metadata.scopes or permissions map
+    const scopeSet = new Set<string>();
+    const rawMeta =
+      typeof keyRecord.metadata === "string"
+        ? (JSON.parse(keyRecord.metadata) as Record<string, unknown>)
+        : keyRecord.metadata;
+    if (Array.isArray(rawMeta?.scopes)) {
+      for (const s of rawMeta.scopes) {
+        if (typeof s === "string") scopeSet.add(s);
+      }
+    }
+    const rawPerms =
+      typeof keyRecord.permissions === "string"
+        ? (JSON.parse(keyRecord.permissions) as Record<string, string[]>)
+        : keyRecord.permissions;
+    if (rawPerms && typeof rawPerms === "object") {
+      for (const [resource, actions] of Object.entries(rawPerms)) {
+        if (Array.isArray(actions)) {
+          for (const action of actions) {
+            scopeSet.add(`${resource}:${action}`);
+          }
+        }
+      }
+    }
+
+    const scopes = Array.from(scopeSet);
+    if (options?.requiredScopes?.length) {
+      const hasAll = options.requiredScopes.every((req) => scopeSet.has(req));
+      if (!hasAll) return null;
+    }
+
+    const userId = keyRecord.referenceId ?? keyRecord.userId;
+    if (!userId) return null;
+
+    return {
+      keyId: keyRecord.id,
+      userId,
+      name: keyRecord.name ?? null,
+      scopes,
+      actorType: "agent",
+      expiresAt: keyRecord.expiresAt ? toIso(keyRecord.expiresAt) : null,
+    };
+  }
+
+  async mintWsTicket(
+    headers: Record<string, string>,
+    audience: string,
+  ): Promise<{ ticket: string; expiresAt: string } | null> {
+    if (!audience || audience.length > 128) return null;
+    const session = await this.verifySession(headers);
+    if (!session || session.user.banned) return null;
+
+    const config = resolveConfig(this.env);
+    const expiresAtMs = Date.now() + 30_000; // 30-second short-lived WS ticket
+    const payload = JSON.stringify({
+      uid: session.user.id,
+      role: session.user.role,
+      aud: audience,
+      exp: expiresAtMs,
+      jti: crypto.randomUUID(),
+    });
+    const encoded = toBase64Url(payload);
+    const sig = await signHmacSha256(config.secret, `ws-ticket:${encoded}`);
+    return {
+      ticket: `${encoded}.${sig}`,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+  }
+
+  async verifyWsTicket(ticket: string, audience: string): Promise<VerifiedIdentity | null> {
+    if (!ticket || !audience) return null;
+    const parts = ticket.split(".");
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts as [string, string];
+    const config = resolveConfig(this.env);
+
+    const valid = await verifyHmacSha256(config.secret, `ws-ticket:${encoded}`, sig);
+    if (!valid) return null;
+
+    const decoded = fromBase64Url(encoded);
+    if (!decoded) return null;
+
+    let parsed: { uid?: string; role?: string; aud?: string; exp?: number };
+    try {
+      parsed = JSON.parse(decoded) as typeof parsed;
+    } catch {
+      return null;
+    }
+
+    if (
+      !parsed.uid ||
+      !parsed.role ||
+      parsed.aud !== audience ||
+      typeof parsed.exp !== "number" ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+
+    return {
+      userId: parsed.uid,
+      role: parsed.role,
+      actorType: "human",
+    };
+  }
+
+  async getUser(userId: string): Promise<EdgeAuthUser | null> {
+    if (!userId) return null;
+    const row = await this.env.DB.prepare(
+      `SELECT "id", "email", "name", "image", "emailVerified", "role", "banned", "isAnonymous", "createdAt", "updatedAt"
+       FROM "user" WHERE "id" = ? LIMIT 1`,
+    )
+      .bind(userId)
+      .first<{
+        id: string;
+        email: string;
+        name: string;
+        image: string | null;
+        emailVerified: number;
+        role: string | null;
+        banned: number | null;
+        isAnonymous: number | null;
+        createdAt: string;
+        updatedAt: string;
+      }>();
+
+    if (!row) return null;
+    return {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      image: row.image,
+      emailVerified: Boolean(row.emailVerified),
+      role: row.role ?? "user",
+      banned: Boolean(row.banned),
+      isAnonymous: Boolean(row.isAnonymous),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  async revokeUserSessions(userId: string): Promise<{ revokedCount: number }> {
+    if (!userId) return { revokedCount: 0 };
+    const result = await this.env.DB.prepare(`DELETE FROM "session" WHERE "userId" = ?`)
+      .bind(userId)
+      .run();
+    const revokedCount = Number(result.meta?.changes ?? 0);
+
+    this.ctx.waitUntil(
+      recordAuditLog(this.env, {
+        event: "session.revoked",
+        userId,
+        metadata: { revokedCount },
+      }),
+    );
+
+    const config = resolveConfig(this.env);
+    dispatchLifecycleEvent({
+      webhookUrl: this.env.WEBHOOK_URL,
+      webhookSecret: this.env.WEBHOOK_SECRET,
+      queue: this.env.AUTH_EVENTS_QUEUE,
+      event: "session.revoked",
+      data: { userId, revokedCount },
+      ctx: this.ctx,
+      isProduction: config.isProduction,
+    });
+
+    return { revokedCount };
+  }
+
+  async doctor(): Promise<DoctorReport> {
+    return runDoctor(this.env);
+  }
+}

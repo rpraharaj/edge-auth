@@ -1,0 +1,31 @@
+# Copy to .dev.vars for local development (never commit .dev.vars)
+BETTER_AUTH_SECRET="dev-only-replace-with-32-plus-char-random-secret-value"
+BETTER_AUTH_URL="http://localhost:8787"
+TRUSTED_ORIGINS="http://localhost:5173,http://localhost:8787,http://127.0.0.1:8787"
+EDGE_AUTH_DEV_MODE="true"
+ADMIN_EMAILS="admin@example.com"
+
+# Optional: Social OAuth (uncomment to auto-enable)
+# GOOGLE_CLIENT_ID=""
+# GOOGLE_CLIENT_SECRET=""
+# GITHUB_CLIENT_ID=""
+# GITHUB_CLIENT_SECRET=""
+# APPLE_CLIENT_ID=""
+# APPLE_CLIENT_SECRET=""
+# MICROSOFT_CLIENT_ID=""
+# MICROSOFT_CLIENT_SECRET=""
+# DISCORD_CLIENT_ID=""
+# DISCORD_CLIENT_SECRET=""
+
+# Optional: Turnstile Bot Protection (canonical Siteverify)
+# TURNSTILE_SITE_KEY=""
+# TURNSTILE_SECRET=""
+# TURNSTILE_HOSTNAMES="localhost,127.0.0.1"
+
+# Optional: Transactional Email (Resend fallback for Free Tier; paid Workers can use send_email binding)
+# EMAIL_FROM="edge-auth <noreply@example.com>"
+# RESEND_API_KEY=""
+
+# Optional: Lifecycle Webhooks (HMAC-SHA256 signed)
+# WEBHOOK_URL="https://api.example.com/webhooks/edge-auth"
+# WEBHOOK_SECRET=""
