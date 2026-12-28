@@ -129,7 +129,7 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
     const cfg = resolveConfig(env, request);
     passwordHasher = cfg.passwordHasher;
     turnstileEnabled = cfg.turnstile.enabled;
-    enabledProviders = Object.keys(cfg.socialProviders);
+    enabledProviders = cfg.oauthProviders.map((p) => p.id);
 
     if (cfg.emailFrom && env.EMAIL) emailTransport = "cloudflare-email-service";
     else if (cfg.emailFrom && env.RESEND_API_KEY) emailTransport = "resend";

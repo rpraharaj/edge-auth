@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Code2,
   KeyRound,
+  Layers,
   Mail,
   RefreshCw,
   Search,
@@ -22,10 +23,11 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { ConnectAppPanel } from "../components/ConnectAppPanel.js";
 import { InviteUserDialog } from "../components/InviteUserDialog.js";
+import { type ProvidersCatalog, ProvidersPanel } from "../components/ProvidersPanel.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
 import type { PublicAuthConfig } from "../lib/api.js";
 
-type AdminTab = "users" | "connect" | "doctor" | "audit";
+type AdminTab = "users" | "providers" | "connect" | "doctor" | "audit";
 
 interface AdminUser {
   id: string;
@@ -111,8 +113,15 @@ const NAV_ITEMS: Array<{
     id: "users",
     label: "Users",
     shortLabel: "Users",
-    description: "Search accounts, manage admin roles, revoke sessions, or enforce bans.",
+    description: "Search accounts, invite users, manage roles, revoke sessions, or enforce bans.",
     Icon: Users,
+  },
+  {
+    id: "providers",
+    label: "Providers & Setup",
+    shortLabel: "Providers",
+    description: "Enable 16+ social logins or custom OIDC SSO with exact Callback URLs and CLI setup.",
+    Icon: Layers,
   },
   {
     id: "connect",
@@ -141,6 +150,7 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
   const [tab, setTab] = useState<AdminTab>("users");
   const [search, setSearch] = useState("");
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [providersCatalog, setProvidersCatalog] = useState<ProvidersCatalog | null>(null);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -178,6 +188,10 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
         if (!res.ok) throw new Error("Admin access required.");
         const data = (await res.json()) as { users: AdminUser[] };
         setUsers(data.users);
+      } else if (tab === "providers") {
+        const res = await fetch("/api/edge-auth/admin/providers", { credentials: "include" });
+        if (!res.ok) throw new Error("Unable to load provider setup catalog.");
+        setProvidersCatalog((await res.json()) as ProvidersCatalog);
       } else if (tab === "doctor") {
         await loadDoctor();
       } else if (tab === "audit") {
@@ -661,6 +675,17 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
               {error}
             </div>
           )}
+
+          {/* PROVIDERS TAB */}
+          {tab === "providers" &&
+            (loading && !providersCatalog ? (
+              <div className="space-y-3">
+                <div className="ea-skeleton h-28 w-full rounded-2xl" />
+                <div className="ea-skeleton h-40 w-full rounded-2xl" />
+              </div>
+            ) : providersCatalog ? (
+              <ProvidersPanel catalog={providersCatalog} onToast={onToast} />
+            ) : null)}
 
           {/* CONNECT TAB */}
           {tab === "connect" && <ConnectAppPanel onToast={onToast} />}

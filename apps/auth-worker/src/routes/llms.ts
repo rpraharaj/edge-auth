@@ -7,8 +7,8 @@ import type { ResolvedEdgeAuthConfig } from "../config.js";
  */
 export function renderLlmsTxt(config: ResolvedEdgeAuthConfig): string {
   const providers =
-    config.socialProviders && Object.keys(config.socialProviders).length > 0
-      ? Object.keys(config.socialProviders).join(", ")
+    config.oauthProviders.length > 0
+      ? config.oauthProviders.map((p) => `${p.id} (${p.name})`).join(", ")
       : "none configured";
 
   return `# ${config.brandName} — edge-auth Discovery Document
@@ -17,6 +17,7 @@ export function renderLlmsTxt(config: ResolvedEdgeAuthConfig): string {
 
 ## Public Endpoints
 - Auth API Base: ${config.baseUrl}/api/auth/*
+- OAuth Callback URL Pattern: ${config.baseUrl}/api/auth/callback/<providerId>
 - JWKS (EdDSA / Ed25519): ${config.baseUrl}/.well-known/jwks.json
 - Public UI Config: ${config.baseUrl}/api/edge-auth/config
 - Health Check: ${config.baseUrl}/api/edge-auth/health
@@ -25,8 +26,10 @@ ${config.hostedUiEnabled ? `- Hosted Sign-In UI: ${config.baseUrl}/auth/sign-in\
 ## Enabled Authentication Capabilities
 - Email + Password: ${config.passwordLogin ? "enabled" : "disabled (passwordless)"}
 - Sign-Ups Open: ${config.allowSignup ? "yes" : "restricted"}
-- Social OAuth Providers: ${providers}
-- Magic Link & Email OTP: enabled
+- Active OAuth / SSO Providers: ${providers}
+- Zero-Code Built-in Providers (set <PREFIX>_CLIENT_ID + <PREFIX>_CLIENT_SECRET): google, github, apple, microsoft, discord, linkedin, twitter, slack, gitlab, linear, notion, figma, facebook, spotify, twitch, cloudflare
+- Custom OIDC / OAuth 2.0 SSO: set CUSTOM_OAUTH_PROVIDERS JSON array ([{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://.../.well-known/openid-configuration","clientId":"...","clientSecret":"..."}])
+- Magic Link & Email OTP: ${config.hasRealEmailTransport ? "enabled" : "enabled in dev / requires email transport in prod"}
 - Passkeys (WebAuthn): enabled (rpID: ${config.passkeyRpId ?? "auto"})
 - Scoped API Keys (Agents / M2M): enabled (prefix: ea_, header: x-api-key or Authorization: Bearer ea_...)
 - Turnstile Protection on Human Forms: ${config.turnstile.enabled ? "enabled" : "disabled"}

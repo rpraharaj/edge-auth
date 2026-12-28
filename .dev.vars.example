@@ -5,7 +5,10 @@ TRUSTED_ORIGINS="http://localhost:5173,http://localhost:8787,http://127.0.0.1:87
 EDGE_AUTH_DEV_MODE="true"
 ADMIN_EMAILS="admin@example.com"
 
-# Optional: Social OAuth (uncomment to auto-enable)
+# Optional: 16 Zero-Code Social / Enterprise OAuth Providers (run `pnpm setup:provider` or uncomment any pair)
+# Supported prefixes: GOOGLE, GITHUB, APPLE, MICROSOFT (+ MICROSOFT_TENANT_ID), DISCORD,
+# LINKEDIN, TWITTER, SLACK, GITLAB, LINEAR, NOTION, FIGMA, FACEBOOK, SPOTIFY, TWITCH, CLOUDFLARE
+# Callback URL: http://localhost:8787/api/auth/callback/<providerId>
 # GOOGLE_CLIENT_ID=""
 # GOOGLE_CLIENT_SECRET=""
 # GITHUB_CLIENT_ID=""
@@ -16,6 +19,9 @@ ADMIN_EMAILS="admin@example.com"
 # MICROSOFT_CLIENT_SECRET=""
 # DISCORD_CLIENT_ID=""
 # DISCORD_CLIENT_SECRET=""
+
+# Optional: Custom OIDC / OAuth 2.0 SSO (Okta, Auth0, Keycloak, Authentik, AWS Cognito)
+# CUSTOM_OAUTH_PROVIDERS='[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://your-org.okta.com/.well-known/openid-configuration","clientId":"...","clientSecret":"..."}]'
 
 # Optional: Turnstile Bot Protection (canonical Siteverify)
 # TURNSTILE_SITE_KEY=""

@@ -4,12 +4,24 @@ import {
   parseTurnstileHostnames,
 } from "@edge-auth/cloudflare";
 import type { EdgeAuthEnv } from "./env.js";
+import {
+  BUILTIN_OAUTH_PROVIDERS,
+  parseCustomOAuthProviders,
+  resolveBuiltinSocialProviders,
+  type CustomOAuthProviderConfig,
+} from "./providers.js";
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 export interface RotatedSecretEntry {
   version: number;
   value: string;
+}
+
+export interface PublicOAuthProvider {
+  id: string;
+  name: string;
+  kind: "builtin" | "custom";
 }
 
 export interface ResolvedEdgeAuthConfig {
@@ -42,7 +54,9 @@ export interface ResolvedEdgeAuthConfig {
     secret?: string;
     hostnames: string[];
   };
-  socialProviders: Record<string, { clientId: string; clientSecret: string }>;
+  socialProviders: Record<string, { clientId: string; clientSecret: string; tenantId?: string }>;
+  customOAuthProviders: CustomOAuthProviderConfig[];
+  oauthProviders: PublicOAuthProvider[];
   emailFrom?: string;
   emailReplyTo?: string;
   emailSecurityAlerts: boolean;
@@ -179,22 +193,22 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
   const cookieDomain =
     rawCookieDomain && !cookieDomainIgnoredPsl ? rawCookieDomain : undefined;
 
-  const socialProviders: Record<string, { clientId: string; clientSecret: string }> = {};
-  const providerPairs: Array<[string, string | undefined, string | undefined]> = [
-    ["google", env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET],
-    ["github", env.GITHUB_CLIENT_ID, env.GITHUB_CLIENT_SECRET],
-    ["apple", env.APPLE_CLIENT_ID, env.APPLE_CLIENT_SECRET],
-    ["microsoft", env.MICROSOFT_CLIENT_ID, env.MICROSOFT_CLIENT_SECRET],
-    ["discord", env.DISCORD_CLIENT_ID, env.DISCORD_CLIENT_SECRET],
+  const socialProviders = resolveBuiltinSocialProviders(env);
+  const customOAuthProviders = parseCustomOAuthProviders(env.CUSTOM_OAUTH_PROVIDERS, {
+    isProduction,
+  });
+  const oauthProviders: PublicOAuthProvider[] = [
+    ...BUILTIN_OAUTH_PROVIDERS.filter((def) => Boolean(socialProviders[def.id])).map((def) => ({
+      id: def.id,
+      name: def.name,
+      kind: "builtin" as const,
+    })),
+    ...customOAuthProviders.map((c) => ({
+      id: c.providerId,
+      name: c.name,
+      kind: "custom" as const,
+    })),
   ];
-  for (const [name, clientId, clientSecret] of providerPairs) {
-    if (clientId?.trim() && clientSecret?.trim()) {
-      socialProviders[name] = {
-        clientId: clientId.trim(),
-        clientSecret: clientSecret.trim(),
-      };
-    }
-  }
 
   const emailFrom = env.EMAIL_FROM?.trim() || undefined;
   const emailReplyTo = env.EMAIL_REPLY_TO?.trim() || undefined;
@@ -276,6 +290,8 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
       hostnames: turnstileHostnames,
     },
     socialProviders,
+    customOAuthProviders,
+    oauthProviders,
     emailFrom,
     emailReplyTo,
     emailSecurityAlerts,

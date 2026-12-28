@@ -57,7 +57,14 @@ curl "http://localhost:8787/__dev/emails/latest?to=test@example.com"
 ```
 This endpoint is triple-gated and returns `404` on any deployed Worker.
 
-## 5. Optional Cloudflare Email Service (User Management)
+## 5. Adding Login Providers & Enterprise SSO (Zero-Code)
+
+- **16 built-in OAuth providers** auto-enable when `<PREFIX>_CLIENT_ID` and `<PREFIX>_CLIENT_SECRET` are set: `google`, `github`, `apple`, `microsoft`, `discord`, `linkedin`, `twitter`, `slack`, `gitlab`, `linear`, `notion`, `figma`, `facebook`, `spotify`, `twitch`, `cloudflare`.
+- **Callback URL for every provider (built-in and custom):** `https://<BETTER_AUTH_URL>/api/auth/callback/<providerId>`.
+- **Any Custom OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Cognito): set `CUSTOM_OAUTH_PROVIDERS` JSON array (`[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://.../.well-known/openid-configuration","clientId":"...","clientSecret":"..."}]`).
+- **Deterministic CLI:** run `pnpm setup:provider --list --json --base-url <url>` to inspect all callback URLs and secret names, or `pnpm setup:provider --provider <id> --target local|prod --client-id ... --client-secret ...`.
+
+## 6. Optional Cloudflare Email Service (User Management)
 
 To enable zero-API-key transactional & user-management emails (invites, verification, password resets, email changes, and optional security alerts):
 1. Onboard the sending domain in Cloudflare Dashboard → Compute → Email Service → Email Sending.
@@ -65,7 +72,7 @@ To enable zero-API-key transactional & user-management emails (invites, verifica
 3. Set `EMAIL_FROM="Brand <noreply@yourdomain.com>"` (and optionally `EMAIL_REPLY_TO` / `EMAIL_SECURITY_ALERTS="true"`).
 4. Verify delivery via `POST /api/edge-auth/admin/test-email` or `/admin` → **Doctor Diagnostics**.
 
-## 6. Security & Cost Guardrails (Never Violate)
+## 7. Security & Cost Guardrails (Never Violate)
 
 - **Never** set `COOKIE_DOMAIN=.workers.dev` or `.pages.dev` (browsers reject PSL cookies—use `proxyAuth()` or a custom domain).
 - **Never** leave `BETTER_AUTH_URL` unset in production (prevents Host-header poisoning).

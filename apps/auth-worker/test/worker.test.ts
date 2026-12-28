@@ -435,4 +435,61 @@ describe("edge-auth Worker runtime & security invariants", () => {
     const verifiedAfterRotation = await rotatedRpc.verifyWsTicket(minted!.ticket, "room-rotation");
     expect(verifiedAfterRotation?.actorType).toBe("human");
   });
+
+  it("auto-enables 16 built-in providers and Custom OIDC SSO while rejecting SSRF discovery URLs", async () => {
+    const providerEnv = {
+      ...testEnv,
+      EDGE_AUTH_DEV_MODE: "false",
+      BETTER_AUTH_URL: "https://auth.example.com",
+      LINKEDIN_CLIENT_ID: "li_client_123",
+      LINKEDIN_CLIENT_SECRET: "li_secret_456",
+      CUSTOM_OAUTH_PROVIDERS: JSON.stringify([
+        {
+          providerId: "okta",
+          name: "Okta SSO",
+          discoveryUrl: "https://acme.okta.com/.well-known/openid-configuration",
+          clientId: "okta_id",
+          clientSecret: "okta_secret",
+          scopes: ["openid", "email", "profile"],
+        },
+        {
+          providerId: "evil-ssrf",
+          name: "Blocked SSRF",
+          discoveryUrl: "https://169.254.169.254/.well-known/openid-configuration",
+          clientId: "bad",
+          clientSecret: "bad",
+        },
+      ]),
+    };
+
+    const cfgRes = await worker.fetch(
+      new Request("https://auth.example.com/api/edge-auth/config"),
+      providerEnv,
+      createExecutionContext(),
+    );
+    expect(cfgRes.status).toBe(200);
+    const cfg = (await cfgRes.json()) as {
+      socialProviders: string[];
+      oauthProviders: Array<{ id: string; name: string; kind: string }>;
+    };
+    expect(cfg.socialProviders).toContain("linkedin");
+    expect(cfg.socialProviders).toContain("okta");
+    expect(cfg.socialProviders).not.toContain("evil-ssrf");
+    expect(cfg.oauthProviders.find((p) => p.id === "okta")).toEqual({
+      id: "okta",
+      name: "Okta SSO",
+      kind: "custom",
+    });
+
+    const llmsRes = await worker.fetch(
+      new Request("https://auth.example.com/llms.txt"),
+      providerEnv,
+      createExecutionContext(),
+    );
+    const llmsText = await llmsRes.text();
+    expect(llmsText).toContain("okta (Okta SSO)");
+    expect(llmsText).toContain("https://auth.example.com/api/auth/callback/<providerId>");
+    expect(llmsText).not.toContain("okta_secret");
+    expect(llmsText).not.toContain("li_secret_456");
+  });
 });

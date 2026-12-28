@@ -24,6 +24,7 @@
     "db:migrate:local": "wrangler d1 migrations apply edge-auth-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply edge-auth-db --remote",
     "cf-typegen": "wrangler types apps/auth-worker/src/worker-configuration.d.ts",
+    "setup:provider": "node scripts/setup-provider.mjs",
     "bundle:check": "node scripts/check-bundle.mjs",
     "deploy": "pnpm build && wrangler d1 migrations apply edge-auth-db --remote && wrangler deploy"
   },

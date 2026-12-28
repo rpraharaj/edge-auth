@@ -786,22 +786,31 @@ export function AuthView({
                 </button>
               )}
 
-              {config.socialProviders.length > 0 && (
+              {(config.oauthProviders?.length || config.socialProviders.length) > 0 && (
                 <div
                   className={`grid gap-2.5 ${
-                    config.socialProviders.length === 1 ? "grid-cols-1" : "grid-cols-2"
+                    (config.oauthProviders?.length ?? config.socialProviders.length) === 1
+                      ? "grid-cols-1"
+                      : "grid-cols-2"
                   }`}
                 >
-                  {config.socialProviders.map((provider) => (
+                  {(
+                    config.oauthProviders ??
+                    config.socialProviders.map((id) => ({
+                      id,
+                      name: formatProviderName(id),
+                      kind: "builtin" as const,
+                    }))
+                  ).map((provider) => (
                     <button
-                      key={provider}
+                      key={provider.id}
                       type="button"
                       disabled={busy || passkeyBusy}
-                      onClick={() => void handleSocialSignIn(provider)}
+                      onClick={() => void handleSocialSignIn(provider.id)}
                       className="ea-btn-secondary min-h-[44px] px-3"
                     >
-                      <SocialProviderIcon provider={provider} />
-                      <span>{formatProviderName(provider)}</span>
+                      <SocialProviderIcon provider={provider.id} />
+                      <span className="truncate">{provider.name}</span>
                     </button>
                   ))}
                 </div>

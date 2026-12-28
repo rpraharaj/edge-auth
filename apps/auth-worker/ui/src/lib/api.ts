@@ -1,3 +1,9 @@
+export interface PublicOAuthProvider {
+  id: string;
+  name: string;
+  kind: "builtin" | "custom";
+}
+
 export interface PublicAuthConfig {
   brandName: string;
   brandLogoUrl: string | null;
@@ -6,6 +12,7 @@ export interface PublicAuthConfig {
   passwordLogin: boolean;
   allowSignup: boolean;
   socialProviders: string[];
+  oauthProviders?: PublicOAuthProvider[];
   passkeys: boolean;
   magicLink: boolean;
   emailOtp: boolean;

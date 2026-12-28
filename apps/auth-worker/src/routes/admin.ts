@@ -12,6 +12,7 @@ import { createAuth, createWorkerEmailSender, recordAuditLog } from "../auth.js"
 import { isTripleGatedDevAllowed, resolveConfig } from "../config.js";
 import type { EdgeAuthEnv } from "../env.js";
 import { isCsrfRequestAllowed } from "../middleware/csrf.js";
+import { BUILTIN_OAUTH_PROVIDERS } from "../providers.js";
 import { runDoctor } from "../rpc.js";
 
 interface AdminVariables {
@@ -77,6 +78,89 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
   app.get("/doctor", async (c) => {
     const report = await runDoctor(c.env, c.req.raw);
     return c.json(report);
+  });
+
+  /**
+   * Returns the complete provider setup catalog with exact Callback URLs,
+   * console links, required Wrangler secret names, and live active status.
+   * Never exposes secret values.
+   */
+  app.get("/providers", (c) => {
+    const config = resolveConfig(c.env, c.req.raw);
+    const devInboxAllowed = isTripleGatedDevAllowed(c.env, c.req.raw);
+
+    const methods = [
+      {
+        id: "password",
+        name: "Email & Password",
+        enabled: config.passwordLogin,
+        note: `Hasher: ${config.passwordHasher.toUpperCase()} · Sign-ups ${config.allowSignup ? "open" : "invite-only"}`,
+        envVars: ["PASSWORD_LOGIN", "ALLOW_SIGNUP", "PASSWORD_HASHER"],
+      },
+      {
+        id: "passkeys",
+        name: "Passkeys (WebAuthn)",
+        enabled: true,
+        note: `RP ID: ${config.passkeyRpId ?? "auto"} · Works out of the box`,
+        envVars: ["PASSKEY_RP_ID", "PASSKEY_RP_NAME"],
+      },
+      {
+        id: "email-otp",
+        name: "6-Digit Email OTP & Magic Link",
+        enabled: config.hasRealEmailTransport || devInboxAllowed,
+        note: config.hasRealEmailTransport
+          ? `Active via ${c.env.EMAIL ? "Cloudflare Email Service" : "Resend"}`
+          : devInboxAllowed
+            ? "Active in local Dev Inbox"
+            : "Configure Cloudflare Email Service (EMAIL binding) or RESEND_API_KEY + EMAIL_FROM",
+        envVars: ["EMAIL_FROM", "EMAIL_REPLY_TO", "RESEND_API_KEY"],
+      },
+      {
+        id: "turnstile",
+        name: "Cloudflare Turnstile WAF",
+        enabled: config.turnstile.enabled,
+        note: config.turnstile.enabled
+          ? `Hostnames: ${config.turnstile.hostnames.join(", ")}`
+          : "Optional bot protection for human sign-in/sign-up forms",
+        envVars: ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET", "TURNSTILE_HOSTNAMES"],
+      },
+    ];
+
+    const builtin = BUILTIN_OAUTH_PROVIDERS.map((def) => ({
+      id: def.id,
+      name: def.name,
+      category: def.category,
+      kind: "builtin" as const,
+      enabled: Boolean(config.socialProviders[def.id]),
+      callbackUrl: `${config.baseUrl}/api/auth/callback/${def.id}`,
+      consoleUrl: def.consoleUrl,
+      envVars: [
+        `${def.envPrefix}_CLIENT_ID`,
+        `${def.envPrefix}_CLIENT_SECRET`,
+        ...(def.optionalEnvVars ?? []),
+      ],
+      setupNote: def.setupNote,
+    }));
+
+    const custom = config.customOAuthProviders.map((entry) => ({
+      id: entry.providerId,
+      name: entry.name,
+      category: "custom" as const,
+      kind: "custom" as const,
+      enabled: true,
+      callbackUrl: `${config.baseUrl}/api/auth/callback/${entry.providerId}`,
+      consoleUrl: null,
+      envVars: ["CUSTOM_OAUTH_PROVIDERS"],
+      setupNote: entry.discoveryUrl
+        ? `OIDC Discovery: ${entry.discoveryUrl}`
+        : `Custom OAuth 2.0 (PKCE ${entry.pkce ? "on" : "off"})`,
+    }));
+
+    return c.json({
+      baseUrl: config.baseUrl,
+      methods,
+      providers: [...builtin, ...custom],
+    });
   });
 
   /**

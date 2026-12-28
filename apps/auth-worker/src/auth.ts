@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { admin, anonymous, bearer, emailOTP, jwt, magicLink } from "better-auth/plugins";
+import { admin, anonymous, bearer, emailOTP, genericOAuth, jwt, magicLink } from "better-auth/plugins";
 import { apiKey } from "@better-auth/api-key";
 import { passkey } from "@better-auth/passkey";
 import {
@@ -506,6 +506,13 @@ export function createAuth(
         rpName: config.passkeyRpName,
         origin: config.baseUrl,
       }),
+      ...(config.customOAuthProviders.length > 0
+        ? [
+            genericOAuth({
+              config: config.customOAuthProviders,
+            }),
+          ]
+        : []),
     ],
   });
 }
