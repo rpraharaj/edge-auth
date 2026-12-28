@@ -228,6 +228,23 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
   const accentRaw = env.BRAND_ACCENT_COLOR?.trim() ?? "#f6821f";
   const brandAccentColor = /^#[0-9a-fA-F]{6}$/.test(accentRaw) ? accentRaw : "#f6821f";
 
+  const logoRaw = env.BRAND_LOGO_URL?.trim();
+  let brandLogoUrl: string | undefined;
+  if (logoRaw) {
+    if (logoRaw.startsWith("/") && !logoRaw.startsWith("//")) {
+      brandLogoUrl = logoRaw;
+    } else {
+      try {
+        const parsedLogo = new URL(logoRaw);
+        if (parsedLogo.protocol === "https:") {
+          brandLogoUrl = parsedLogo.toString();
+        }
+      } catch {
+        // Ignore invalid logo URL
+      }
+    }
+  }
+
   return {
     secret,
     rotatedSecrets,
@@ -248,7 +265,7 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     hostedUiEnabled: parseBool(env.HOSTED_UI_ENABLED, true),
     publicLlmsTxt: parseBool(env.PUBLIC_LLMS_TXT, true),
     brandName: env.BRAND_NAME?.trim() || "edge-auth",
-    brandLogoUrl: env.BRAND_LOGO_URL?.trim() || undefined,
+    brandLogoUrl,
     brandAccentColor,
     passkeyRpId: env.PASSKEY_RP_ID?.trim() || parsedBase.hostname,
     passkeyRpName: env.PASSKEY_RP_NAME?.trim() || env.BRAND_NAME?.trim() || "edge-auth",

@@ -237,4 +237,55 @@ describe("@edge-auth/client middleware, RPC, proxy, and webhooks", () => {
       }),
     ).toBe(false);
   });
+
+  it("blocks non-/api/auth/* proxy paths, rejects human sessions when allowHumanSessions=false, and handles malformed JWKS inputs safely", async () => {
+    // 1. proxyAuth rejects admin/dev paths by default
+    const blocked = await forwardAuthRequest(
+      { fetch: async () => new Response("should not reach") },
+      new Request("https://my-app.workers.dev/api/edge-auth/admin/users"),
+    );
+    expect(blocked.status).toBe(404);
+
+    // 2. allowHumanSessions: false rejects valid cookie session
+    const cookieReq = new Request("https://api.myapp.com/v1/agent-only", {
+      headers: { cookie: "better-auth.session_token=valid" },
+    });
+    const rejectedHuman = await authenticateRequest(mockRpc, cookieReq, {
+      allowHumanSessions: false,
+      requiredScopes: ["docs:read"],
+    });
+    expect(rejectedHuman.identity).toBeNull();
+    expect(rejectedHuman.status).toBe(401);
+    expect(rejectedHuman.errorCode).toBe("EDGE_AUTH_API_KEY_REQUIRED");
+
+    // 3. JWKS verifier rejects malformed signature segments without throwing, oversized tokens, and use:"enc" keys
+    const kp = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const encJwk = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey & {
+      kid?: string;
+      alg?: string;
+      use?: string;
+    };
+    encJwk.kid = "enc-1";
+    encJwk.alg = "ES256";
+    encJwk.use = "enc";
+
+    const encVerifier = createJwksVerifier({
+      jwksUrl: "https://auth.myapp.com/.well-known/jwks.json",
+      issuer: "https://auth.myapp.com",
+      fetchImpl: async () => Response.json({ keys: [encJwk] }),
+    });
+    const encoder = new TextEncoder();
+    const h = toBase64Url(encoder.encode(JSON.stringify({ alg: "ES256", kid: "enc-1" })));
+    const p = toBase64Url(
+      encoder.encode(
+        JSON.stringify({ sub: "u_1", iss: "https://auth.myapp.com", exp: Math.floor(Date.now() / 1000) + 300 }),
+      ),
+    );
+    expect(await encVerifier.verify(`${h}.${p}.!!!invalid_base64!!!`)).toBeNull();
+    expect(await encVerifier.verify("a".repeat(20_000))).toBeNull();
+  });
 });

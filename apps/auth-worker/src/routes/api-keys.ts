@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { checkEdgeRateLimit, getClientIp, readBoundedText } from "@edge-auth/cloudflare";
 import { createAuth, recordAuditLog } from "../auth.js";
 import { resolveConfig } from "../config.js";
 import type { EdgeAuthEnv } from "../env.js";
@@ -8,9 +9,12 @@ interface ApiKeyVariables {
   userId: string;
 }
 
+const MAX_API_KEY_BODY_BYTES = 32 * 1024;
+const MAX_API_KEYS_PER_USER = 25;
+
 /**
  * Self-service scoped Agent / M2M API Key management for authenticated users.
- * Enforces CSRF origin checks on mutations and scopes keys cleanly to the authenticated user.
+ * Enforces CSRF origin checks, edge rate limiting, body bounds, and per-user key quotas.
  */
 export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: ApiKeyVariables }> {
   const app = new Hono<{ Bindings: EdgeAuthEnv; Variables: ApiKeyVariables }>();
@@ -19,6 +23,18 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
     const config = resolveConfig(c.env, c.req.raw);
     if (!isCsrfRequestAllowed(c.req.raw, config)) {
       return c.json({ error: "EDGE_AUTH_CSRF_REJECTED" }, 403);
+    }
+
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      const bounded = await readBoundedText(c.req.raw.clone(), MAX_API_KEY_BODY_BYTES);
+      if (!bounded.ok) {
+        return c.json({ error: "EDGE_AUTH_PAYLOAD_TOO_LARGE" }, 413);
+      }
+      const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
+      const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `apikeys:${ip}`);
+      if (!rl.allowed) {
+        return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, { "Retry-After": "60" });
+      }
     }
 
     const auth = createAuth(c.env, c.executionCtx, c.req.raw, config);
@@ -84,6 +100,18 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
   });
 
   app.post("/", async (c) => {
+    const countRow = await c.env.DB.prepare(
+      `SELECT COUNT(*) as cnt FROM "apikey" WHERE "referenceId" = ?`,
+    )
+      .bind(c.get("userId"))
+      .first<{ cnt: number }>();
+    if ((countRow?.cnt ?? 0) >= MAX_API_KEYS_PER_USER) {
+      return c.json(
+        { error: `Maximum of ${MAX_API_KEYS_PER_USER} API keys per account reached. Revoke an unused key first.` },
+        400,
+      );
+    }
+
     const body = (await c.req.json().catch(() => ({}))) as {
       name?: string;
       scopes?: string[];

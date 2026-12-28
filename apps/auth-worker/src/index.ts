@@ -46,7 +46,7 @@ app.use("*", async (c, next) => {
     : "frame-src 'none'";
   c.header(
     "Content-Security-Policy",
-    `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self' https://challenges.cloudflare.com; ${frameSrc}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
+    `default-src 'self'; ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self' https://challenges.cloudflare.com; ${frameSrc}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'`,
   );
 
   if (new URL(c.req.url).protocol === "https:") {
@@ -151,7 +151,11 @@ app.route("/__dev/emails", createDevInboxRoutes());
 // Better Auth core handler with Layer-1 flood shield, body bounds, and Turnstile enforcement
 app.all("/api/auth/*", async (c) => {
   const config = resolveConfig(c.env, c.req.raw);
-  const pathname = new URL(c.req.url).pathname;
+  // Normalize slashes and casing so trailing-slash / case tricks cannot bypass Turnstile or rate limits
+  const normalizedPath = new URL(c.req.url).pathname
+    .replace(/\/+/g, "/")
+    .replace(/\/$/, "")
+    .toLowerCase();
 
   // Enforce bounded request body on write methods
   let rawBodyText: string | undefined;
@@ -164,7 +168,7 @@ app.all("/api/auth/*", async (c) => {
 
     // Layer-1 zero-D1-write flood shield via Workers Rate Limiting binding
     const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
-    const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `auth:${ip}:${pathname}`);
+    const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `auth:${ip}:${normalizedPath}`);
     if (!rl.allowed) {
       return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, {
         "Retry-After": "60",
@@ -172,7 +176,7 @@ app.all("/api/auth/*", async (c) => {
     }
 
     // Canonical Turnstile Siteverify on human browser auth mutations only
-    const expectedAction = TURNSTILE_ACTION_BY_PATH[pathname];
+    const expectedAction = TURNSTILE_ACTION_BY_PATH[normalizedPath];
     if (expectedAction && config.turnstile.enabled && config.turnstile.secret) {
       let token = c.req.header("x-turnstile-token") ?? null;
       if (!token && rawBodyText) {

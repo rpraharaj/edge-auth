@@ -14,7 +14,7 @@ import {
   verifyHmacSha256,
 } from "@edge-auth/cloudflare";
 import { createAuth, recordAuditLog } from "./auth.js";
-import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
+import { isTripleGatedDevAllowed, parseRotatedSecrets, resolveConfig } from "./config.js";
 import type { EdgeAuthEnv } from "./env.js";
 
 function toIso(value: Date | string | number | null | undefined): string {
@@ -49,13 +49,14 @@ function fromBase64Url(input: string): string | null {
 export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
 
-  const secretLen = env.BETTER_AUTH_SECRET?.trim().length ?? 0;
+  const rotatedSecrets = parseRotatedSecrets(env.BETTER_AUTH_SECRETS);
+  const secretLen = env.BETTER_AUTH_SECRET?.trim().length ?? rotatedSecrets[0]?.value.length ?? 0;
   checks.push(
     secretLen >= 32
       ? {
           check: "better_auth_secret",
           status: "pass",
-          message: "BETTER_AUTH_SECRET is configured with >= 32 characters.",
+          message: "BETTER_AUTH_SECRET(S) is configured with >= 32 characters.",
         }
       : {
           check: "better_auth_secret",
@@ -334,6 +335,16 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
     const userId = keyRecord.referenceId ?? keyRecord.userId;
     if (!userId) return null;
 
+    // Security invariant: banned or deleted users must never authenticate via API keys
+    const owner = await this.env.DB.prepare(
+      `SELECT "banned" FROM "user" WHERE "id" = ? LIMIT 1`,
+    )
+      .bind(userId)
+      .first<{ banned: number | null }>();
+    if (!owner || owner.banned) {
+      return null;
+    }
+
     return {
       keyId: keyRecord.id,
       userId,
@@ -370,13 +381,24 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
   }
 
   async verifyWsTicket(ticket: string, audience: string): Promise<VerifiedIdentity | null> {
-    if (!ticket || !audience) return null;
+    if (!ticket || ticket.length > 2048 || !audience || audience.length > 128) return null;
     const parts = ticket.split(".");
     if (parts.length !== 2) return null;
     const [encoded, sig] = parts as [string, string];
     const config = resolveConfig(this.env);
 
-    const valid = await verifyHmacSha256(config.secret, `ws-ticket:${encoded}`, sig);
+    // Verify against primary secret and any rotated secrets (zero-downtime rotation)
+    const candidateSecrets = new Set<string>([
+      config.secret,
+      ...config.rotatedSecrets.map((s) => s.value),
+    ]);
+    let valid = false;
+    for (const secret of candidateSecrets) {
+      if (await verifyHmacSha256(secret, `ws-ticket:${encoded}`, sig)) {
+        valid = true;
+        break;
+      }
+    }
     if (!valid) return null;
 
     const decoded = fromBase64Url(encoded);

@@ -323,6 +323,7 @@ export function createAuth(
       max: 60,
       customRules: {
         "/sign-in/email": { window: 60, max: 10 },
+        "/sign-in/email-otp": { window: 60, max: 10 },
         "/sign-up/email": { window: 60, max: 5 },
         "/request-password-reset": { window: 60, max: 5 },
         "/email-otp/send-verification-otp": { window: 60, max: 5 },
@@ -391,6 +392,19 @@ export function createAuth(
           },
         },
         update: {
+          before: async (user) => {
+            if (
+              typeof user.email === "string" &&
+              config.allowedEmailDomains.size > 0 &&
+              !user.email.endsWith("@anonymous.local")
+            ) {
+              const domain = user.email.split("@")[1]?.toLowerCase() ?? "";
+              if (!config.allowedEmailDomains.has(domain)) {
+                throw new Error("Email domain is not allowed.");
+              }
+            }
+            return { data: user };
+          },
           after: async (user) => {
             schedule(maybePromoteVerifiedAdmin(user));
             dispatchLifecycleEvent({

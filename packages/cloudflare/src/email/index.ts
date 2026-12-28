@@ -135,15 +135,20 @@ const CLOUDFLARE_EMAIL_REMEDIATION: Record<string, string> = {
   E_VALIDATION_ERROR: "Check EMAIL_FROM and recipient address syntax (must be valid email addresses).",
 };
 
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
 /**
  * Parses `"Brand Name <noreply@example.com>"` into Cloudflare Email Service's
  * structured `{ name, email }` object (both fields required by `EmailMessageBuilder`),
  * or returns a plain email string when no display name is present.
+ * Strips CR/LF to prevent email header injection.
  */
 export function parseCloudflareEmailAddress(
   raw: string,
 ): string | CloudflareEmailAddress {
-  const trimmed = raw.trim();
+  const trimmed = sanitizeHeaderValue(raw);
   const match = trimmed.match(/^"?([^"<>]+?)"?\s*<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
   if (match) {
     const name = match[1]?.trim();
@@ -217,8 +222,8 @@ export function renderAuthEmail(input: {
  * (`send_email`), then Resend HTTP API (Free-Tier friendly), then triple-gated Dev Inbox.
  */
 export function createEmailSender(options: CreateEmailSenderOptions): EmailSender {
-  const from = options.from?.trim();
-  const defaultReplyTo = options.replyTo?.trim() || undefined;
+  const from = options.from ? sanitizeHeaderValue(options.from) : "";
+  const defaultReplyTo = options.replyTo ? sanitizeHeaderValue(options.replyTo) : undefined;
   const fetchImpl = options.fetchImpl ?? fetch;
 
   if (options.cloudflareEmailBinding && from) {
@@ -227,12 +232,14 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
     return {
       transport: "cloudflare-email-service",
       async send(payload) {
-        const replyToRaw = payload.replyTo?.trim() || defaultReplyTo;
+        const replyToRaw = payload.replyTo
+          ? sanitizeHeaderValue(payload.replyTo)
+          : defaultReplyTo;
         try {
           const result = (await binding.send({
-            to: payload.to,
+            to: sanitizeHeaderValue(payload.to),
             from: parsedFrom,
-            subject: payload.subject,
+            subject: sanitizeHeaderValue(payload.subject),
             html: payload.html,
             text: payload.text,
             ...(replyToRaw ? { replyTo: parseCloudflareEmailAddress(replyToRaw) } : {}),
@@ -275,17 +282,20 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
     return {
       transport: "resend",
       async send(payload) {
-        const replyToRaw = payload.replyTo?.trim() || defaultReplyTo;
+        const replyToRaw = payload.replyTo
+          ? sanitizeHeaderValue(payload.replyTo)
+          : defaultReplyTo;
         const res = await fetchImpl("https://api.resend.com/emails", {
           method: "POST",
+          redirect: "error",
           headers: {
             Authorization: `Bearer ${apiKey}`,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
             from,
-            to: [payload.to],
-            subject: payload.subject,
+            to: [sanitizeHeaderValue(payload.to)],
+            subject: sanitizeHeaderValue(payload.subject),
             html: payload.html,
             text: payload.text,
             ...(replyToRaw ? { reply_to: replyToRaw } : {}),

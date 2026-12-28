@@ -273,7 +273,7 @@ const valid = await verifyWebhookSignature({
 | `REQUIRE_EMAIL_VERIFICATION` | Optional | Auto | Auto-enabled when a real email transport is configured (prevents day-1 lockout) |
 | `PASSWORD_LOGIN` / `ALLOW_SIGNUP` | Optional | `true` / `true` | Set `PASSWORD_LOGIN=false` for passwordless; `ALLOW_SIGNUP=false` for invite-only |
 | `ALLOWED_EMAIL_DOMAINS` | Optional | Any | Restrict signups to specific domains (e.g. `company.com,subsidiary.io`) |
-| `HOSTED_UI_ENABLED` / `PUBLIC_LLMS_TXT` | Optional | `true` / `true` | Set `HOSTED_UI_ENABLED=false` for headless API-only mode |
+| `HOSTED_UI_ENABLED` / `PUBLIC_LLMS_TXT` | Optional | `true` / `true` | Set `HOSTED_UI_ENABLED=false` (and omit `"assets"` in `wrangler.jsonc`) for strict headless API-only mode |
 | `BRAND_NAME` / `BRAND_LOGO_URL` / `BRAND_ACCENT_COLOR` | Optional | `edge-auth` / `#f6821f` | Runtime branding for `/auth/*`, `/admin`, and transactional emails |
 | `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET` + `TURNSTILE_HOSTNAMES` | Optional | Disabled | Auto-enables Turnstile widget + strict action & hostname Siteverify |
 | `GOOGLE_*`, `GITHUB_*`, `APPLE_*`, `MICROSOFT_*`, `DISCORD_*` | Optional | Disabled | Social OAuth activates automatically when both `*_CLIENT_ID` and `*_CLIENT_SECRET` are set |

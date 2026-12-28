@@ -7,6 +7,11 @@ import {
 export interface AuthenticateRequestOptions {
   /** Allow API keys via `x-api-key` or `Authorization: Bearer <key>` (default: true). */
   allowApiKeys?: boolean;
+  /**
+   * Allow human browser sessions via `Cookie` / Bearer session token (default: true).
+   * Set to `false` on machine/agent-only routes that strictly require scoped API keys.
+   */
+  allowHumanSessions?: boolean;
   /** Optional scopes required when authenticating via API key. */
   requiredScopes?: string[];
   /** Optional role required (e.g. `"admin"`). */
@@ -45,6 +50,7 @@ export async function authenticateRequest(
   options: AuthenticateRequestOptions = {},
 ): Promise<AuthenticateRequestResult> {
   const allowApiKeys = options.allowApiKeys ?? true;
+  const allowHumanSessions = options.allowHumanSessions ?? true;
 
   if (allowApiKeys) {
     const apiKey = extractApiKey(request);
@@ -93,6 +99,15 @@ export async function authenticateRequest(
         setCookieHeaders: [],
       };
     }
+  }
+
+  if (!allowHumanSessions) {
+    return {
+      identity: null,
+      setCookieHeaders: [],
+      status: 401,
+      errorCode: "EDGE_AUTH_API_KEY_REQUIRED",
+    };
   }
 
   const sessionResult = await authBinding.verifySession(extractAuthHeaders(request));

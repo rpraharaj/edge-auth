@@ -142,6 +142,7 @@ export function createJwksVerifier(options: JwksVerifierOptions) {
     lastFetchAt = now;
     const response = await fetchImpl(options.jwksUrl, {
       headers: { Accept: "application/json" },
+      redirect: "error",
       signal: AbortSignal.timeout(5_000),
     });
     if (!response.ok) {
@@ -155,6 +156,7 @@ export function createJwksVerifier(options: JwksVerifierOptions) {
 
   return {
     async verify(token: string): Promise<VerifiedJwtPayload | null> {
+      if (!token || token.length > 16_384) return null;
       const segments = token.split(".");
       if (segments.length !== 3) return null;
 
@@ -184,7 +186,10 @@ export function createJwksVerifier(options: JwksVerifierOptions) {
       }
       if (!jwk) return null;
 
-      // Prevent algorithm confusion if key declares an explicit alg
+      // Reject non-signing keys (e.g. encryption keys) and algorithm mismatches
+      if (jwk.use && jwk.use !== "sig") {
+        return null;
+      }
       if (jwk.alg && jwk.alg !== header.alg) {
         return null;
       }
@@ -192,10 +197,16 @@ export function createJwksVerifier(options: JwksVerifierOptions) {
       const cryptoKey = await importJwkForAlg(jwk, header.alg);
       if (!cryptoKey) return null;
 
+      let sigBytes: Uint8Array<ArrayBuffer>;
+      try {
+        sigBytes = base64UrlToBytes(sigSeg);
+      } catch {
+        return null;
+      }
+
       const signingInputBytes = encoder.encode(`${headerSeg}.${payloadSeg}`);
       const signingInputBuf = new Uint8Array(new ArrayBuffer(signingInputBytes.byteLength));
       signingInputBuf.set(signingInputBytes);
-      const sigBytes = base64UrlToBytes(sigSeg);
 
       const validSig = await verifySignature(cryptoKey, header.alg, sigBytes, signingInputBuf);
       if (!validSig) return null;

@@ -308,7 +308,36 @@ describe("edge-auth Worker runtime & security invariants", () => {
     const wrongAud = await rpc.verifyWsTicket(wsTicket!.ticket, "chat-room-2");
     expect(wrongAud).toBeNull();
 
-    // 10. Instant D1 session revocation via RPC
+    // 10. Banning a user immediately disables their API keys and blocks RPC verifyApiKey
+    const invitedUserApiKey = await SELF.fetch("http://localhost:8787/api/edge-auth/api-keys", {
+      method: "POST",
+      headers: {
+        Cookie: invitedLoginRes.headers.get("set-cookie")?.split(";")[0] ?? "",
+        Origin: "http://localhost:8787",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "Invited Key", scopes: ["docs:read"] }),
+    });
+    expect(invitedUserApiKey.status).toBe(201);
+    const invitedKeyData = (await invitedUserApiKey.json()) as { key: string };
+    expect(await rpc.verifyApiKey(invitedKeyData.key, { requiredScopes: ["docs:read"] })).not.toBeNull();
+
+    const banInvited = await SELF.fetch(
+      `http://localhost:8787/api/edge-auth/admin/users/${invitedData.userId}/ban`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: sessionCookie,
+          Origin: "http://localhost:8787",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ banned: true, reason: "compromised" }),
+      },
+    );
+    expect(banInvited.status).toBe(200);
+    expect(await rpc.verifyApiKey(invitedKeyData.key, { requiredScopes: ["docs:read"] })).toBeNull();
+
+    // 11. Instant D1 session revocation via RPC
     const revoked = await rpc.revokeUserSessions(userId);
     expect(revoked.revokedCount).toBeGreaterThanOrEqual(1);
 
@@ -316,5 +345,94 @@ describe("edge-auth Worker runtime & security invariants", () => {
       headers: { Cookie: sessionCookie },
     });
     expect(afterRevoke.status).toBe(401);
+  });
+
+  it("enforces Turnstile on trailing-slash paths, fail-closed CSRF in production, and rotated WS ticket verification", async () => {
+    const prodEnv = {
+      ...testEnv,
+      EDGE_AUTH_DEV_MODE: "false",
+      BETTER_AUTH_URL: "https://auth.example.com",
+      TURNSTILE_SITE_KEY: "0x4AAAAAAA_sitekey",
+      TURNSTILE_SECRET: "0x4AAAAAAA_secret",
+      TURNSTILE_HOSTNAMES: "auth.example.com",
+    };
+
+    // 1. Trailing slash & mixed-case path must NOT bypass Turnstile verification
+    const trailingSlashReq = new Request("https://auth.example.com/api/auth/SIGN-UP/email/", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://auth.example.com",
+      },
+      body: JSON.stringify({
+        name: "Bot",
+        email: "bot@example.com",
+        password: "BotPassword123!",
+      }),
+    });
+    const turnstileRes = await worker.fetch(trailingSlashReq, prodEnv, createExecutionContext());
+    expect(turnstileRes.status).toBe(403);
+    expect(await turnstileRes.json()).toEqual({ error: "EDGE_AUTH_TURNSTILE_FAILED" });
+
+    // 2. Cookie-bearing admin mutation in production without Origin/Referer/Sec-Fetch-Site must fail closed
+    const missingHeadersReq = new Request("https://auth.example.com/api/edge-auth/admin/test-email", {
+      method: "POST",
+      headers: {
+        Cookie: "better-auth.session_token=fake",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+    });
+    const csrfMissingRes = await worker.fetch(missingHeadersReq, prodEnv, createExecutionContext());
+    expect(csrfMissingRes.status).toBe(403);
+    expect(await csrfMissingRes.json()).toEqual({ error: "EDGE_AUTH_CSRF_REJECTED" });
+
+    // 3. Sibling subdomain (Sec-Fetch-Site: same-site) without trusted Origin must fail closed
+    const sameSiteReq = new Request("https://auth.example.com/api/edge-auth/admin/test-email", {
+      method: "POST",
+      headers: {
+        Cookie: "better-auth.session_token=fake",
+        "Sec-Fetch-Site": "same-site",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+    });
+    const csrfSameSiteRes = await worker.fetch(sameSiteReq, prodEnv, createExecutionContext());
+    expect(csrfSameSiteRes.status).toBe(403);
+    expect(await csrfSameSiteRes.json()).toEqual({ error: "EDGE_AUTH_CSRF_REJECTED" });
+
+    // 4. WS tickets remain valid during BETTER_AUTH_SECRETS rotation
+    const oldSecret = testEnv.BETTER_AUTH_SECRET!;
+    const newSecret = "new-secret-value-at-least-32-characters-long-2222";
+    const signEnv = {
+      ...testEnv,
+      BETTER_AUTH_SECRET: oldSecret,
+    };
+    const signUpForWs = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+        body: JSON.stringify({
+          name: "WS User",
+          email: "ws-rotate@example.com",
+          password: "WsPassword123!",
+        }),
+      }),
+      signEnv,
+      createExecutionContext(),
+    );
+    const wsCookie = signUpForWs.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const oldRpc = new EdgeAuthService(createExecutionContext(), signEnv);
+    const minted = await oldRpc.mintWsTicket({ cookie: wsCookie }, "room-rotation");
+    expect(minted?.ticket).toBeTruthy();
+
+    const rotatedEnv = {
+      ...testEnv,
+      BETTER_AUTH_SECRET: newSecret,
+      BETTER_AUTH_SECRETS: `2:${newSecret},1:${oldSecret}`,
+    };
+    const rotatedRpc = new EdgeAuthService(createExecutionContext(), rotatedEnv);
+    const verifiedAfterRotation = await rotatedRpc.verifyWsTicket(minted!.ticket, "room-rotation");
+    expect(verifiedAfterRotation?.actorType).toBe("human");
   });
 });

@@ -8,6 +8,12 @@ export interface ProxyAuthOptions<C = { req: { raw: Request }; env?: object }> {
   binding?: (ctx: C) => EdgeAuthHttpBinding;
   /** Binding name in `c.env` when `binding` callback is omitted (default: `"AUTH_HTTP"`). */
   bindingName?: string;
+  /**
+   * By default, `proxyAuth` only forwards requests whose normalized pathname begins with
+   * `/api/auth/` so misconfigured wildcard routes cannot accidentally expose `/api/edge-auth/admin/*`
+   * or `/__dev/*`. Set `true` only if you intentionally proxy other edge-auth routes.
+   */
+  allowAllPaths?: boolean;
 }
 
 /**
@@ -18,7 +24,15 @@ export interface ProxyAuthOptions<C = { req: { raw: Request }; env?: object }> {
 export async function forwardAuthRequest(
   binding: EdgeAuthHttpBinding,
   request: Request,
+  options: { allowAllPaths?: boolean } = {},
 ): Promise<Response> {
+  if (!options.allowAllPaths) {
+    const pathname = new URL(request.url).pathname.replace(/\/+/g, "/");
+    if (pathname !== "/api/auth" && !pathname.startsWith("/api/auth/")) {
+      return Response.json({ error: "EDGE_AUTH_PROXY_PATH_NOT_ALLOWED" }, { status: 404 });
+    }
+  }
+
   const forwarded = new Request(request.url, {
     method: request.method,
     headers: new Headers(request.headers),
@@ -60,6 +74,6 @@ export function proxyAuth<
         `EDGE_AUTH_MISSING_BINDING: Service binding "${bindingName}" not found on env.`,
       );
     }
-    return forwardAuthRequest(binding, c.req.raw);
+    return forwardAuthRequest(binding, c.req.raw, { allowAllPaths: options.allowAllPaths });
   };
 }

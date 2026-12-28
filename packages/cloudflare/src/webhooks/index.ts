@@ -29,11 +29,19 @@ export interface DispatchWebhookOptions<T = Record<string, unknown>> {
   fetchImpl?: typeof fetch;
 }
 
-const PRIVATE_HOST_RE =
-  /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[?::1\]?|172\.(1[6-9]|2\d|3[0-1])\.)/i;
+const PRIVATE_IPV4_OR_HOST_RE =
+  /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[0-1])\.)/i;
+
+const PRIVATE_HOST_SUFFIX_RE = /\.(localhost|local|internal|home\.arpa)$/i;
+
+const PRIVATE_IPV6_RE =
+  /^(::1$|::$|::ffff:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|fe[89ab][0-9a-f]:|(?:0+:){7}0*[01]?$)/i;
 
 /**
- * Validates outbound webhook URLs against SSRF (requires HTTPS and blocks loopback/private/metadata IPs in production).
+ * Validates outbound webhook URLs against SSRF:
+ * - Requires HTTPS in production and forbids embedded URL credentials
+ * - Blocks loopback, RFC1918, CGNAT (100.64.0.0/10), link-local/metadata (169.254/16, fe80::/10),
+ *   IPv6 ULA (fc00::/7), IPv4-mapped IPv6 (::ffff:*), and internal DNS suffixes
  */
 export function isSafeWebhookUrl(rawUrl: string, options: { isProduction: boolean }): boolean {
   let parsed: URL;
@@ -43,9 +51,24 @@ export function isSafeWebhookUrl(rawUrl: string, options: { isProduction: boolea
     return false;
   }
 
+  if (parsed.username || parsed.password) {
+    return false;
+  }
+
   if (options.isProduction) {
     if (parsed.protocol !== "https:") return false;
-    if (PRIVATE_HOST_RE.test(parsed.hostname)) return false;
+    const host = parsed.hostname
+      .toLowerCase()
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.+$/, "");
+    if (!host) return false;
+    if (
+      PRIVATE_IPV4_OR_HOST_RE.test(host) ||
+      PRIVATE_HOST_SUFFIX_RE.test(host) ||
+      PRIVATE_IPV6_RE.test(host)
+    ) {
+      return false;
+    }
   } else if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     return false;
   }
@@ -104,6 +127,7 @@ export function dispatchLifecycleEvent<T = Record<string, unknown>>(
         tasks.push(
           fetchImpl(options.webhookUrl, {
             method: "POST",
+            redirect: "error",
             headers: {
               "Content-Type": "application/json",
               "X-Edge-Auth-Event": envelope.type,

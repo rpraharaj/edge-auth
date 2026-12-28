@@ -5,6 +5,7 @@ import {
   dispatchLifecycleEvent,
   EmailDeliveryError,
   getClientIp,
+  readBoundedText,
   renderAuthEmail,
 } from "@edge-auth/cloudflare";
 import { createAuth, createWorkerEmailSender, recordAuditLog } from "../auth.js";
@@ -19,6 +20,7 @@ interface AdminVariables {
 }
 
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_ADMIN_BODY_BYTES = 128 * 1024;
 
 function randomTokenHex(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
@@ -31,7 +33,7 @@ function randomTokenHex(byteLength = 24): string {
  * Strictly requires:
  * 1. CSRF Origin / Sec-Fetch-Site validation on state-changing methods
  * 2. Verified, non-banned session with `role === "admin"`
- * 3. Layer-1 edge rate limiting on write mutations
+ * 3. Bounded request bodies and Layer-1 edge rate limiting on write mutations
  */
 export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: AdminVariables }> {
   const app = new Hono<{ Bindings: EdgeAuthEnv; Variables: AdminVariables }>();
@@ -44,6 +46,10 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     }
 
     if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      const bounded = await readBoundedText(c.req.raw.clone(), MAX_ADMIN_BODY_BYTES);
+      if (!bounded.ok) {
+        return c.json({ error: "EDGE_AUTH_PAYLOAD_TOO_LARGE" }, 413);
+      }
       const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
       const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `admin:${ip}`);
       if (!rl.allowed) {
@@ -189,10 +195,11 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     };
 
     const email = body.email?.trim().toLowerCase() ?? "";
-    const name = body.name?.trim() || email.split("@")[0] || "User";
+    const rawName = (body.name ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+    const name = rawName || email.split("@")[0]?.slice(0, 120) || "User";
     const role = body.role === "admin" ? "admin" : "user";
 
-    if (!email || !SIMPLE_EMAIL_RE.test(email)) {
+    if (!email || email.length > 254 || !SIMPLE_EMAIL_RE.test(email)) {
       return c.json({ error: "Provide a valid email address." }, 400);
     }
 
@@ -220,16 +227,24 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     const hasher = createPbkdf2PasswordHasher();
     const unguessableHash = await hasher.hash(randomTokenHex(32));
 
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO "user" ("id", "name", "email", "emailVerified", "role", "banned", "isAnonymous", "createdAt", "updatedAt")
-         VALUES (?, ?, ?, 1, ?, 0, 0, ?, ?)`,
-      ).bind(userId, name, email, role, nowIso, nowIso),
-      c.env.DB.prepare(
-        `INSERT INTO "account" ("id", "accountId", "providerId", "userId", "password", "createdAt", "updatedAt")
-         VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
-      ).bind(accountId, userId, userId, unguessableHash, nowIso, nowIso),
-    ]);
+    try {
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO "user" ("id", "name", "email", "emailVerified", "role", "banned", "isAnonymous", "createdAt", "updatedAt")
+           VALUES (?, ?, ?, 1, ?, 0, 0, ?, ?)`,
+        ).bind(userId, name, email, role, nowIso, nowIso),
+        c.env.DB.prepare(
+          `INSERT INTO "account" ("id", "accountId", "providerId", "userId", "password", "createdAt", "updatedAt")
+           VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
+        ).bind(accountId, userId, userId, unguessableHash, nowIso, nowIso),
+      ]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.toUpperCase().includes("UNIQUE")) {
+        return c.json({ error: "A user with this email already exists." }, 409);
+      }
+      throw err;
+    }
 
     const token = randomTokenHex(24);
     const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
@@ -452,11 +467,15 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
       .bind(banned ? 1 : 0, banned ? reason : null, new Date().toISOString(), targetUserId)
       .run();
 
-    // Immediately revoke all sessions in D1 when banning
+    // Immediately revoke all sessions and disable all API keys in D1 when banning
     if (banned) {
-      await c.env.DB.prepare(`DELETE FROM "session" WHERE "userId" = ?`)
-        .bind(targetUserId)
-        .run();
+      await c.env.DB.batch([
+        c.env.DB.prepare(`DELETE FROM "session" WHERE "userId" = ?`).bind(targetUserId),
+        c.env.DB.prepare(`UPDATE "apikey" SET "enabled" = 0, "updatedAt" = ? WHERE "referenceId" = ?`).bind(
+          new Date().toISOString(),
+          targetUserId,
+        ),
+      ]);
     }
 
     c.executionCtx.waitUntil(

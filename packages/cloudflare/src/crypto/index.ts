@@ -133,6 +133,8 @@ async function derivePbkdf2(
  *
  * Self-describing storage format: `pbkdf2-sha256:<iterations>:<saltHex>:<hashHex>`
  */
+const MAX_PASSWORD_LENGTH = 1024;
+
 export function createPbkdf2PasswordHasher(
   options: PasswordHasherOptions = {},
 ): PasswordHasher {
@@ -149,6 +151,9 @@ export function createPbkdf2PasswordHasher(
 
   return {
     async hash(password: string): Promise<string> {
+      if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
+        throw new RangeError(`Password length must be between 1 and ${MAX_PASSWORD_LENGTH} characters.`);
+      }
       const saltBuffer = new ArrayBuffer(SALT_BYTES);
       const salt = new Uint8Array(saltBuffer);
       crypto.getRandomValues(salt);
@@ -157,6 +162,9 @@ export function createPbkdf2PasswordHasher(
     },
 
     async verify({ hash, password }: { hash: string; password: string }): Promise<boolean> {
+      if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
+        return false;
+      }
       if (!hash.startsWith(`${PBKDF2_PREFIX}:`)) {
         if (options.legacyVerify) {
           return options.legacyVerify({ hash, password });

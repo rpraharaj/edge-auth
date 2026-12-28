@@ -273,4 +273,55 @@ describe("@edge-auth/cloudflare rate limit, body bounds, email, webhooks, and DO
     expect(failures[0]?.code).toBe("E_RECIPIENT_PLAN_RESTRICTED");
     expect(failures[0]?.remediation).toContain("Workers Paid");
   });
+
+  it("enforces security bounds on PBKDF2 length, IPv6/CGNAT/redirect webhook SSRF, and email CRLF", async () => {
+    const hasher = createPbkdf2PasswordHasher();
+    const validHash = await hasher.hash("valid-password-123");
+    await expect(hasher.hash("x".repeat(2000))).rejects.toThrow(RangeError);
+    expect(await hasher.verify({ hash: validHash, password: "x".repeat(2000) })).toBe(false);
+
+    // Extended SSRF protections (IPv6 ULA, link-local, mapped IPv4, CGNAT, internal domains, credentials)
+    expect(isSafeWebhookUrl("https://[fd00::1]/hook", { isProduction: true })).toBe(false);
+    expect(isSafeWebhookUrl("https://[fe80::1]/hook", { isProduction: true })).toBe(false);
+    expect(isSafeWebhookUrl("https://[::ffff:127.0.0.1]/hook", { isProduction: true })).toBe(false);
+    expect(isSafeWebhookUrl("https://100.64.0.1/hook", { isProduction: true })).toBe(false);
+    expect(isSafeWebhookUrl("https://db.internal/hook", { isProduction: true })).toBe(false);
+    expect(isSafeWebhookUrl("https://user:pass@api.myapp.com/hook", { isProduction: true })).toBe(
+      false,
+    );
+
+    let capturedRedirect: RequestRedirect | undefined;
+    await dispatchLifecycleEvent({
+      webhookUrl: "https://api.myapp.com/hook",
+      webhookSecret: "whsec_test",
+      event: "user.created",
+      data: { userId: "u_2" },
+      isProduction: true,
+      fetchImpl: async (_url, init) => {
+        capturedRedirect = init?.redirect;
+        return new Response("ok", { status: 200 });
+      },
+    });
+    expect(capturedRedirect).toBe("error");
+
+    // Email CR/LF header injection stripping
+    const sent: Array<{ subject?: string }> = [];
+    const crlfSender = createEmailSender({
+      from: "App\r\nBcc: evil@example.com <noreply@example.com>",
+      cloudflareEmailBinding: {
+        async send(msg) {
+          sent.push({ subject: msg.subject });
+          return { messageId: "ok" };
+        },
+      },
+    });
+    await crlfSender.send({
+      to: "user@example.com",
+      subject: "Hello\r\nBcc: attacker@evil.com",
+      html: "<p>Hi</p>",
+      text: "Hi",
+    });
+    expect(sent[0]?.subject).not.toContain("\r");
+    expect(sent[0]?.subject).not.toContain("\n");
+  });
 });

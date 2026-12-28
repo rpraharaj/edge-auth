@@ -84,7 +84,7 @@ export function createDevInboxRoutes(): Hono<{ Bindings: EdgeAuthEnv }> {
           </div>
           <h3 style="margin:0 0 8px;font-size:16px">${escapeHtml(r.subject)}</h3>
           ${r.otp ? `<p style="margin:8px 0"><strong>OTP:</strong> <code style="font-size:18px;padding:4px 8px;background:#fef3c7;border-radius:6px">${escapeHtml(r.otp)}</code></p>` : ""}
-          ${r.url ? `<p style="margin:8px 0"><a href="${escapeHtml(r.url)}" style="color:#ea580c;font-weight:600">Open action link →</a></p>` : ""}
+          ${r.url && /^https?:\/\//i.test(r.url) ? `<p style="margin:8px 0"><a href="${escapeHtml(r.url)}" style="color:#ea580c;font-weight:600">Open action link →</a></p>` : ""}
           <pre style="white-space:pre-wrap;font-size:12px;background:#f9fafb;padding:10px;border-radius:6px;margin:8px 0 0">${escapeHtml(r.text)}</pre>
         </article>`,
       )
