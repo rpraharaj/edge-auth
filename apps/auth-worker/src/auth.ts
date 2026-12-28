@@ -87,6 +87,32 @@ async function writeDevEmailToD1(env: EdgeAuthEnv, record: DevEmailRecord): Prom
     .run();
 }
 
+export function createWorkerEmailSender(
+  env: EdgeAuthEnv,
+  config: ReturnType<typeof resolveConfig>,
+  request?: Request,
+) {
+  const devInboxAllowed = isTripleGatedDevAllowed(env, request);
+  return createEmailSender({
+    from: config.emailFrom,
+    replyTo: config.emailReplyTo,
+    cloudflareEmailBinding: env.EMAIL,
+    resendApiKey: env.RESEND_API_KEY?.trim() || undefined,
+    devInboxWriter: devInboxAllowed ? (record) => writeDevEmailToD1(env, record) : undefined,
+    onDeliveryFailure: async (info) => {
+      await recordAuditLog(env, {
+        event: "email.delivery_failed",
+        request,
+        metadata: {
+          transport: info.transport,
+          code: info.code,
+          kind: info.kind,
+        },
+      });
+    },
+  });
+}
+
 /**
  * Per-invocation Better Auth 1.7+ factory.
  * Enforces Cloudflare Workers best practice: zero module-level mutable request state.
@@ -99,20 +125,14 @@ export function createAuth(
 ) {
   const config = preResolvedConfig ?? resolveConfig(env, request);
   const devInboxAllowed = isTripleGatedDevAllowed(env, request);
-
-  const emailSender = createEmailSender({
-    from: config.emailFrom,
-    cloudflareEmailBinding: env.EMAIL,
-    resendApiKey: env.RESEND_API_KEY?.trim() || undefined,
-    devInboxWriter: devInboxAllowed ? (record) => writeDevEmailToD1(env, record) : undefined,
-  });
+  const emailSender = createWorkerEmailSender(env, config, request);
 
   const passwordHasher =
     config.passwordHasher === "pbkdf2" ? createPbkdf2PasswordHasher() : undefined;
 
   const schedule = (promise: Promise<unknown>): void => {
     if (ctx) {
-      ctx.waitUntil(promise);
+      ctx.waitUntil(promise.catch(() => {}));
     } else {
       void promise.catch(() => {});
     }
@@ -161,6 +181,50 @@ export function createAuth(
       config.trustedOriginPatterns,
       config.baseUrl,
     ),
+    user: {
+      changeEmail: {
+        enabled: true,
+        async sendChangeEmailConfirmation({ user, newEmail, url }) {
+          const rendered = renderAuthEmail({
+            brandName: config.brandName,
+            brandAccentColor: config.brandAccentColor,
+            heading: "Confirm your email change",
+            body: `Hi ${user.name || "there"}, confirm changing your ${config.brandName} email address to ${newEmail}.`,
+            ctaLabel: "Confirm Email Change",
+            ctaUrl: url,
+          });
+          schedule(
+            emailSender.send({
+              to: user.email,
+              subject: `Confirm your ${config.brandName} email change`,
+              ...rendered,
+              meta: { kind: "change-email", url },
+            }),
+          );
+        },
+      },
+      deleteUser: {
+        enabled: true,
+        async sendDeleteAccountVerification({ user, url }) {
+          const rendered = renderAuthEmail({
+            brandName: config.brandName,
+            brandAccentColor: config.brandAccentColor,
+            heading: "Confirm account deletion",
+            body: `Hi ${user.name || "there"}, we received a request to permanently delete your ${config.brandName} account. Click below to confirm.`,
+            ctaLabel: "Confirm Deletion",
+            ctaUrl: url,
+          });
+          schedule(
+            emailSender.send({
+              to: user.email,
+              subject: `Confirm deleting your ${config.brandName} account`,
+              ...rendered,
+              meta: { kind: "delete-account", url },
+            }),
+          );
+        },
+      },
+    },
     emailAndPassword: {
       enabled: config.passwordLogin,
       requireEmailVerification: config.requireEmailVerification,
@@ -170,6 +234,7 @@ export function createAuth(
       async sendResetPassword({ user, url }) {
         const rendered = renderAuthEmail({
           brandName: config.brandName,
+          brandAccentColor: config.brandAccentColor,
           heading: "Reset your password",
           body: `Hi ${user.name || "there"}, click the button below to reset your password.`,
           ctaLabel: "Reset Password",
@@ -184,6 +249,25 @@ export function createAuth(
           }),
         );
       },
+      async onPasswordReset({ user }) {
+        if (!config.emailSecurityAlerts || (!config.hasRealEmailTransport && !devInboxAllowed)) {
+          return;
+        }
+        const rendered = renderAuthEmail({
+          brandName: config.brandName,
+          brandAccentColor: config.brandAccentColor,
+          heading: "Your password was updated",
+          body: `Hi ${user.name || "there"}, the password for your ${config.brandName} account was just changed. If this wasn't you, reset your password immediately or contact an administrator.`,
+        });
+        schedule(
+          emailSender.send({
+            to: user.email,
+            subject: `Security alert: ${config.brandName} password updated`,
+            ...rendered,
+            meta: { kind: "security-alert" },
+          }),
+        );
+      },
     },
     emailVerification: {
       sendOnSignUp: config.hasRealEmailTransport || devInboxAllowed,
@@ -191,6 +275,7 @@ export function createAuth(
       async sendVerificationEmail({ user, url }) {
         const rendered = renderAuthEmail({
           brandName: config.brandName,
+          brandAccentColor: config.brandAccentColor,
           heading: "Verify your email",
           body: `Welcome to ${config.brandName}! Confirm your email address to activate your account.`,
           ctaLabel: "Verify Email",
@@ -202,6 +287,27 @@ export function createAuth(
             subject: `Verify your ${config.brandName} email`,
             ...rendered,
             meta: { kind: "verify-email", url },
+          }),
+        );
+      },
+      async afterEmailVerification(user) {
+        if (!config.emailSecurityAlerts || (!config.hasRealEmailTransport && !devInboxAllowed)) {
+          return;
+        }
+        const rendered = renderAuthEmail({
+          brandName: config.brandName,
+          brandAccentColor: config.brandAccentColor,
+          heading: `Welcome to ${config.brandName}`,
+          body: `Hi ${user.name || "there"}, your email address is verified and your account is ready to use.`,
+          ctaLabel: `Open ${config.brandName}`,
+          ctaUrl: config.baseUrl,
+        });
+        schedule(
+          emailSender.send({
+            to: user.email,
+            subject: `Welcome to ${config.brandName}`,
+            ...rendered,
+            meta: { kind: "welcome", url: config.baseUrl },
           }),
         );
       },
@@ -333,6 +439,7 @@ export function createAuth(
         async sendMagicLink({ email, url }) {
           const rendered = renderAuthEmail({
             brandName: config.brandName,
+            brandAccentColor: config.brandAccentColor,
             heading: "Your magic sign-in link",
             body: `Click the link below to sign in to ${config.brandName}. This link expires shortly.`,
             ctaLabel: "Sign In",
@@ -352,6 +459,7 @@ export function createAuth(
         async sendVerificationOTP({ email, otp, type }) {
           const rendered = renderAuthEmail({
             brandName: config.brandName,
+            brandAccentColor: config.brandAccentColor,
             heading: "Your verification code",
             body: `Use this one-time code to complete your ${type.replaceAll("-", " ")} request.`,
             otp,

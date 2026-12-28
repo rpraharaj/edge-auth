@@ -57,7 +57,15 @@ curl "http://localhost:8787/__dev/emails/latest?to=test@example.com"
 ```
 This endpoint is triple-gated and returns `404` on any deployed Worker.
 
-## 5. Security & Cost Guardrails (Never Violate)
+## 5. Optional Cloudflare Email Service (User Management)
+
+To enable zero-API-key transactional & user-management emails (invites, verification, password resets, email changes, and optional security alerts):
+1. Onboard the sending domain in Cloudflare Dashboard → Compute → Email Service → Email Sending.
+2. Add `"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["noreply@yourdomain.com"] }]` in `wrangler.jsonc`.
+3. Set `EMAIL_FROM="Brand <noreply@yourdomain.com>"` (and optionally `EMAIL_REPLY_TO` / `EMAIL_SECURITY_ALERTS="true"`).
+4. Verify delivery via `POST /api/edge-auth/admin/test-email` or `/admin` → **Doctor Diagnostics**.
+
+## 6. Security & Cost Guardrails (Never Violate)
 
 - **Never** set `COOKIE_DOMAIN=.workers.dev` or `.pages.dev` (browsers reject PSL cookies—use `proxyAuth()` or a custom domain).
 - **Never** leave `BETTER_AUTH_URL` unset in production (prevents Host-header poisoning).

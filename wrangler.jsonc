@@ -34,6 +34,13 @@
       }
     }
   ],
+  // Optional: Enable native Cloudflare Email Service (zero API keys; onboard your domain in Dashboard -> Compute -> Email Service)
+  // "send_email": [
+  //   {
+  //     "name": "EMAIL",
+  //     "allowed_sender_addresses": ["noreply@yourdomain.com"]
+  //   }
+  // ],
   "triggers": {
     "crons": ["0 3 * * *"]
   },
@@ -45,6 +52,7 @@
     "PASSWORD_LOGIN": "true",
     "ALLOW_SIGNUP": "true",
     "SESSION_COOKIE_CACHE_SECONDS": "0",
-    "AUDIT_LOG_RETENTION_DAYS": "90"
+    "AUDIT_LOG_RETENTION_DAYS": "90",
+    "EMAIL_SECURITY_ALERTS": "false"
   }
 }

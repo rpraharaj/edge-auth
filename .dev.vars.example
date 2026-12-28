@@ -22,8 +22,12 @@ ADMIN_EMAILS="admin@example.com"
 # TURNSTILE_SECRET=""
 # TURNSTILE_HOSTNAMES="localhost,127.0.0.1"
 
-# Optional: Transactional Email (Resend fallback for Free Tier; paid Workers can use send_email binding)
-# EMAIL_FROM="edge-auth <noreply@example.com>"
+# Optional: Transactional & User Management Email
+# Option 1 (Native): Attach "send_email": [{ "name": "EMAIL" }] in wrangler.jsonc + set EMAIL_FROM
+# Option 2 (Free-Tier arbitrary recipients): Set RESEND_API_KEY + EMAIL_FROM
+# EMAIL_FROM="edge-auth <noreply@yourdomain.com>"
+# EMAIL_REPLY_TO="Support <support@yourdomain.com>"
+# EMAIL_SECURITY_ALERTS="true"
 # RESEND_API_KEY=""
 
 # Optional: Lifecycle Webhooks (HMAC-SHA256 signed)

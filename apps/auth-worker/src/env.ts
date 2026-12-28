@@ -60,8 +60,10 @@ export interface EdgeAuthEnv {
   TURNSTILE_SECRET?: string;
   TURNSTILE_HOSTNAMES?: string;
 
-  // Email
+  // Email (Cloudflare Email Service binding `EMAIL` or Resend HTTP fallback)
   EMAIL_FROM?: string;
+  EMAIL_REPLY_TO?: string;
+  EMAIL_SECURITY_ALERTS?: string;
   RESEND_API_KEY?: string;
 
   // Lifecycle Webhooks

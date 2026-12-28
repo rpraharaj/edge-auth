@@ -183,6 +183,89 @@ describe("edge-auth Worker runtime & security invariants", () => {
     );
     expect(selfDemote.status).toBe(400);
 
+    // 8b. Admin email management: test-email, invite user end-to-end setup, and admin password reset
+    const testEmailRes = await SELF.fetch("http://localhost:8787/api/edge-auth/admin/test-email", {
+      method: "POST",
+      headers: {
+        Cookie: sessionCookie,
+        Origin: "http://localhost:8787",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ to: "ops@example.com" }),
+    });
+    expect(testEmailRes.status).toBe(200);
+    const testEmailBody = (await testEmailRes.json()) as { ok: boolean; transport: string };
+    expect(testEmailBody.ok).toBe(true);
+    expect(testEmailBody.transport).toBe("dev-inbox");
+
+    const inviteRes = await SELF.fetch("http://localhost:8787/api/edge-auth/admin/users/invite", {
+      method: "POST",
+      headers: {
+        Cookie: sessionCookie,
+        Origin: "http://localhost:8787",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: "invited@example.com",
+        name: "Invited Member",
+        role: "user",
+      }),
+    });
+    expect(inviteRes.status).toBe(201);
+    const invitedData = (await inviteRes.json()) as { ok: boolean; userId: string };
+    expect(invitedData.ok).toBe(true);
+
+    // Invited user opens their invite link token and sets a password via Better Auth
+    const devInviteRes = await SELF.fetch(
+      "http://localhost:8787/__dev/emails/latest?to=invited@example.com",
+    );
+    const devInviteBody = (await devInviteRes.json()) as {
+      email: { kind: string; url: string | null } | null;
+    };
+    expect(devInviteBody.email?.kind).toBe("invite");
+    expect(devInviteBody.email?.url).toBeTruthy();
+    const inviteToken = new URL(devInviteBody.email!.url!).searchParams.get("token");
+    expect(inviteToken).toBeTruthy();
+
+    const setPwRes = await SELF.fetch("http://localhost:8787/api/auth/reset-password", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:8787",
+      },
+      body: JSON.stringify({
+        token: inviteToken,
+        newPassword: "InvitedStrongPassword123!",
+      }),
+    });
+    expect(setPwRes.status).toBe(200);
+
+    const invitedLoginRes = await SELF.fetch("http://localhost:8787/api/auth/sign-in/email", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost:8787",
+      },
+      body: JSON.stringify({
+        email: "invited@example.com",
+        password: "InvitedStrongPassword123!",
+      }),
+    });
+    expect(invitedLoginRes.status).toBe(200);
+
+    // Admin can also send a password reset email to any user
+    const adminResetRes = await SELF.fetch(
+      `http://localhost:8787/api/edge-auth/admin/users/${invitedData.userId}/send-reset`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: sessionCookie,
+          Origin: "http://localhost:8787",
+        },
+      },
+    );
+    expect(adminResetRes.status).toBe(200);
+
     // 9. Mint a scoped Agent API key via self-service route & verify via EdgeAuthService RPC
     const keyRes = await SELF.fetch("http://localhost:8787/api/edge-auth/api-keys", {
       method: "POST",

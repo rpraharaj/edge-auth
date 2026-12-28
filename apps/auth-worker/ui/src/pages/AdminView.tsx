@@ -6,18 +6,22 @@ import {
   CheckCircle2,
   Code2,
   KeyRound,
+  Mail,
   RefreshCw,
   Search,
+  Send,
   Shield,
   ShieldAlert,
   UserCheck,
   UserMinus,
+  UserPlus,
   Users,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { ConnectAppPanel } from "../components/ConnectAppPanel.js";
+import { InviteUserDialog } from "../components/InviteUserDialog.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
 import type { PublicAuthConfig } from "../lib/api.js";
 
@@ -64,7 +68,7 @@ interface AuditLogEntry {
 }
 
 interface PendingAction {
-  kind: "ban" | "revoke" | "role";
+  kind: "ban" | "revoke" | "role" | "send-reset" | "resend-verification";
   user: AdminUser;
   nextRole?: "admin" | "user";
 }
@@ -143,7 +147,16 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
   const [loading, setLoading] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [dismissedBanner, setDismissedBanner] = useState(false);
+  const [testEmailTo, setTestEmailTo] = useState("");
+  const [testEmailBusy, setTestEmailBusy] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{
+    ok: boolean;
+    message: string;
+    code?: string;
+    remediation?: string;
+  } | null>(null);
 
   const loadDoctor = useCallback(async () => {
     const res = await fetch("/api/edge-auth/admin/doctor", { credentials: "include" });
@@ -210,6 +223,44 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
     return { total: users.length, verified, admins };
   }, [users]);
 
+  const handleSendTestEmail = async (e: FormEvent) => {
+    e.preventDefault();
+    setTestEmailBusy(true);
+    setTestEmailResult(null);
+    try {
+      const res = await fetch("/api/edge-auth/admin/test-email", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(testEmailTo.trim() ? { to: testEmailTo.trim() } : {}),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        transport?: string;
+        to?: string;
+        code?: string;
+        error?: string;
+        remediation?: string;
+      };
+      if (res.ok && data.ok) {
+        const msg = `Test email sent to ${data.to ?? "your email"} via ${data.transport ?? "active transport"}.`;
+        setTestEmailResult({ ok: true, message: msg });
+        onToast("success", msg);
+      } else {
+        const msg = data.error || "Test email delivery failed.";
+        setTestEmailResult({
+          ok: false,
+          message: msg,
+          code: data.code,
+          remediation: data.remediation,
+        });
+        onToast("error", msg);
+      }
+    } finally {
+      setTestEmailBusy(false);
+    }
+  };
+
   const executePendingAction = async () => {
     if (!pendingAction) return;
     setActionBusy(true);
@@ -268,6 +319,46 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
           return;
         }
         onToast("success", `Updated ${user.email} role to ${nextRole}.`);
+      } else if (kind === "send-reset") {
+        const res = await fetch(
+          `/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/send-reset`,
+          {
+            method: "POST",
+            credentials: "include",
+          },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          transport?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          onToast("error", data.error || "Unable to send password reset email.");
+          return;
+        }
+        onToast(
+          "success",
+          `Password reset email sent to ${user.email}${data.transport ? ` via ${data.transport}` : ""}.`,
+        );
+      } else if (kind === "resend-verification") {
+        const res = await fetch(
+          `/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/resend-verification`,
+          {
+            method: "POST",
+            credentials: "include",
+          },
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          transport?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          onToast("error", data.error || "Unable to resend verification email.");
+          return;
+        }
+        onToast(
+          "success",
+          `Verification email resent to ${user.email}${data.transport ? ` via ${data.transport}` : ""}.`,
+        );
       }
       await loadTab();
     } finally {
@@ -308,6 +399,22 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
         description: `${user.email} will be signed out across every browser and device immediately.`,
         confirmLabel: "Revoke sessions",
         tone: "danger" as const,
+      };
+    }
+    if (kind === "send-reset") {
+      return {
+        title: "Send password reset email?",
+        description: `Send a password reset link to ${user.email} using your active email transport.`,
+        confirmLabel: "Send reset link",
+        tone: "default" as const,
+      };
+    }
+    if (kind === "resend-verification") {
+      return {
+        title: "Resend email verification?",
+        description: `Send a fresh email verification link to ${user.email}.`,
+        confirmLabel: "Resend verification",
+        tone: "default" as const,
       };
     }
     return {
@@ -579,7 +686,7 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                 ))}
               </div>
 
-              {/* Search & Refresh Bar */}
+              {/* Search, Refresh & Invite Bar */}
               <div className="flex flex-col gap-2.5 sm:flex-row">
                 <div className="relative flex-1">
                   <Search
@@ -596,14 +703,24 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                     className="ea-input pl-10"
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void loadTab()}
-                  className="ea-btn-secondary min-h-[44px] px-4"
-                >
-                  <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-                  Refresh
-                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void loadTab()}
+                    className="ea-btn-secondary min-h-[44px] flex-1 px-4 sm:flex-none"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInviteOpen(true)}
+                    className="ea-btn-primary min-h-[44px] flex-1 px-4 text-sm sm:flex-none"
+                  >
+                    <UserPlus className="h-4 w-4" />
+                    Invite user
+                  </button>
+                </div>
               </div>
 
               {loading && users.length === 0 ? (
@@ -710,7 +827,31 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                                 )}
                               </td>
                               <td className="px-4 py-3.5 text-right">
-                                <div className="inline-flex items-center gap-1.5">
+                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                  {!u.emailVerified && (
+                                    <button
+                                      type="button"
+                                      title="Resend email verification link"
+                                      onClick={() =>
+                                        setPendingAction({ kind: "resend-verification", user: u })
+                                      }
+                                      className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
+                                    >
+                                      <Send className="h-3.5 w-3.5" />
+                                      Verify
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    title="Send password reset email"
+                                    onClick={() =>
+                                      setPendingAction({ kind: "send-reset", user: u })
+                                    }
+                                    className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
+                                  >
+                                    <Mail className="h-3.5 w-3.5" />
+                                    Reset
+                                  </button>
                                   <button
                                     type="button"
                                     disabled={isSelf && u.role === "admin"}
@@ -835,14 +976,33 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                           <div className="mt-4 grid grid-cols-3 gap-2">
                             <button
                               type="button"
-                              disabled={isSelf && u.role === "admin"}
-                              onClick={() =>
-                                setPendingAction({ kind: "role", user: u, nextRole })
-                              }
+                              onClick={() => setPendingAction({ kind: "send-reset", user: u })}
                               className="ea-btn-secondary min-h-[40px] px-2 text-xs"
                             >
-                              {nextRole === "admin" ? "Promote" : "Demote"}
+                              Reset pw
                             </button>
+                            {!u.emailVerified ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPendingAction({ kind: "resend-verification", user: u })
+                                }
+                                className="ea-btn-secondary min-h-[40px] px-2 text-xs"
+                              >
+                                Verify
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isSelf && u.role === "admin"}
+                                onClick={() =>
+                                  setPendingAction({ kind: "role", user: u, nextRole })
+                                }
+                                className="ea-btn-secondary min-h-[40px] px-2 text-xs"
+                              >
+                                {nextRole === "admin" ? "Promote" : "Demote"}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setPendingAction({ kind: "revoke", user: u })}
@@ -850,14 +1010,31 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                             >
                               Revoke
                             </button>
+                          </div>
+
+                          <div className="mt-2 grid grid-cols-2 gap-2">
+                            {!u.emailVerified && (
+                              <button
+                                type="button"
+                                disabled={isSelf && u.role === "admin"}
+                                onClick={() =>
+                                  setPendingAction({ kind: "role", user: u, nextRole })
+                                }
+                                className="ea-btn-secondary min-h-[40px] px-2 text-xs"
+                              >
+                                {nextRole === "admin" ? "Promote" : "Demote"}
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={isSelf}
                               onClick={() => setPendingAction({ kind: "ban", user: u })}
-                              className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-[10px] border px-2 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-40 dark:text-red-400 cursor-pointer disabled:cursor-not-allowed"
+                              className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-[10px] border px-2 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-40 dark:text-red-400 cursor-pointer disabled:cursor-not-allowed ${
+                                u.emailVerified ? "col-span-2" : ""
+                              }`}
                               style={{ borderColor: "var(--border-subtle)" }}
                             >
-                              {u.banned ? "Unban" : "Ban"}
+                              {u.banned ? "Unban user" : "Ban user"}
                             </button>
                           </div>
                         </article>
@@ -914,6 +1091,74 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                         </div>
                       </div>
                     ))}
+                  </div>
+
+                  {/* Send Test Email Card (verifies Cloudflare Email Service / Resend / Dev Inbox) */}
+                  <div className="ea-card rounded-2xl p-4 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Mail className="h-4 w-4" style={{ color: "var(--brand-accent-text)" }} />
+                        <h2 className="text-sm font-semibold tracking-tight">
+                          Test Email Delivery
+                        </h2>
+                      </div>
+                      <span
+                        className="rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium"
+                        style={{
+                          background: "var(--bg-muted)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        {doctor.transport.email}
+                      </span>
+                    </div>
+                    <p
+                      className="mt-1 text-xs leading-relaxed"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      Verify Cloudflare Email Service domain onboarding, DNS (SPF/DKIM/DMARC), or
+                      Resend delivery in one click. Leave blank to send to your admin email.
+                    </p>
+                    <form
+                      onSubmit={(e) => void handleSendTestEmail(e)}
+                      className="mt-3.5 flex flex-col gap-2.5 sm:flex-row"
+                    >
+                      <input
+                        type="email"
+                        spellCheck={false}
+                        aria-label="Test email recipient"
+                        placeholder="Recipient email (defaults to your admin email)"
+                        value={testEmailTo}
+                        onChange={(e) => setTestEmailTo(e.target.value)}
+                        className="ea-input flex-1"
+                      />
+                      <button
+                        type="submit"
+                        disabled={testEmailBusy}
+                        className="ea-btn-primary min-h-[44px] shrink-0 px-4 text-sm"
+                      >
+                        <Send className="h-4 w-4" />
+                        {testEmailBusy ? "Sending..." : "Send test email"}
+                      </button>
+                    </form>
+                    {testEmailResult && (
+                      <div
+                        role="status"
+                        className={`mt-3 rounded-xl border p-3 text-xs leading-relaxed ${
+                          testEmailResult.ok
+                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                            : "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
+                        }`}
+                      >
+                        <div className="font-medium">
+                          {testEmailResult.code ? `[${testEmailResult.code}] ` : ""}
+                          {testEmailResult.message}
+                        </div>
+                        {testEmailResult.remediation && (
+                          <div className="mt-1 opacity-90">{testEmailResult.remediation}</div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* Diagnostic Checks */}
@@ -1080,7 +1325,7 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
         </main>
       </div>
 
-      {/* Native <dialog> Confirmation Modal for Ban / Revoke / Role actions */}
+      {/* Native <dialog> Confirmation Modal for Ban / Revoke / Role / Email actions */}
       <ConfirmDialog
         open={Boolean(pendingAction && dialogCopy)}
         title={dialogCopy?.title ?? ""}
@@ -1090,6 +1335,14 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
         busy={actionBusy}
         onConfirm={() => void executePendingAction()}
         onCancel={() => setPendingAction(null)}
+      />
+
+      {/* Native <dialog> Modal for Admin User Invitations */}
+      <InviteUserDialog
+        open={inviteOpen}
+        onClose={() => setInviteOpen(false)}
+        onInvited={() => loadTab()}
+        onToast={onToast}
       />
     </div>
   );

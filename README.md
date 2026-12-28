@@ -234,6 +234,30 @@ const valid = await verifyWebhookSignature({
 
 ---
 
+## Optional Native Email (Cloudflare Email Service)
+
+`edge-auth` works out of the box with **zero email bindings** (using a local Dev Inbox in development). When you want production transactional & user-management emails with **no third-party API keys**, enable Cloudflare's native **Email Service**:
+
+1. **Onboard your sending domain** in Cloudflare Dashboard → **Compute** → **Email Service** → **Email Sending** (Cloudflare automatically configures SPF, DKIM, and DMARC records for domains on Cloudflare DNS).
+2. **Uncomment the `send_email` binding** in [`wrangler.jsonc`](wrangler.jsonc):
+   ```jsonc
+   "send_email": [
+     {
+       "name": "EMAIL",
+       "allowed_sender_addresses": ["noreply@yourdomain.com"]
+     }
+   ]
+   ```
+3. **Set `EMAIL_FROM`** (e.g. `"My App <noreply@yourdomain.com>"`, automatically parsed into Cloudflare's structured `{ name, email }` format) and optionally `EMAIL_REPLY_TO` or `EMAIL_SECURITY_ALERTS="true"`, then click **Send test email** inside `/admin` → **Doctor Diagnostics** to verify delivery.
+
+**What this unlocks automatically:**
+- **Auth flows:** Email verification, password reset, magic links, 6-digit email OTP, email-change confirmation, and account-deletion verification.
+- **Admin User Management (`/admin`):** **Invite User** (works even when `ALLOW_SIGNUP="false"`), **Resend Verification**, **Admin-Initiated Password Reset**, and **1-Click Test Email** with structured Cloudflare error-code diagnostics (`E_SENDER_DOMAIN_NOT_AVAILABLE`, `E_RECIPIENT_PLAN_RESTRICTED`, `E_RECIPIENT_SUPPRESSED`, etc.).
+- **Opt-in Security Alerts (`EMAIL_SECURITY_ALERTS="true"`):** Welcome emails after verification plus alerts on password changes, role updates, and account suspension/restoration.
+- **Free vs Paid note:** Cloudflare Workers Paid (\$5/mo) includes **3,000 outbound emails/month** to any recipient (\$0.35/1k after). On Workers Free, `send_email` delivers to verified Email Routing destination addresses; set `RESEND_API_KEY` + `EMAIL_FROM` if you need arbitrary recipients on the Free tier.
+
+---
+
 ## Configuration & Zero-Code Toggles
 
 | Variable / Secret | Required | Default | Description |
@@ -250,10 +274,11 @@ const valid = await verifyWebhookSignature({
 | `PASSWORD_LOGIN` / `ALLOW_SIGNUP` | Optional | `true` / `true` | Set `PASSWORD_LOGIN=false` for passwordless; `ALLOW_SIGNUP=false` for invite-only |
 | `ALLOWED_EMAIL_DOMAINS` | Optional | Any | Restrict signups to specific domains (e.g. `company.com,subsidiary.io`) |
 | `HOSTED_UI_ENABLED` / `PUBLIC_LLMS_TXT` | Optional | `true` / `true` | Set `HOSTED_UI_ENABLED=false` for headless API-only mode |
-| `BRAND_NAME` / `BRAND_LOGO_URL` / `BRAND_ACCENT_COLOR` | Optional | `edge-auth` / `#f6821f` | Runtime branding for `/auth/*` and `/admin` |
+| `BRAND_NAME` / `BRAND_LOGO_URL` / `BRAND_ACCENT_COLOR` | Optional | `edge-auth` / `#f6821f` | Runtime branding for `/auth/*`, `/admin`, and transactional emails |
 | `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET` + `TURNSTILE_HOSTNAMES` | Optional | Disabled | Auto-enables Turnstile widget + strict action & hostname Siteverify |
 | `GOOGLE_*`, `GITHUB_*`, `APPLE_*`, `MICROSOFT_*`, `DISCORD_*` | Optional | Disabled | Social OAuth activates automatically when both `*_CLIENT_ID` and `*_CLIENT_SECRET` are set |
-| `EMAIL_FROM` + (`EMAIL` binding or `RESEND_API_KEY`) | Optional | Dev Inbox in dev | Auto-picks CF Email Service binding → Resend HTTP → triple-gated Dev Inbox |
+| `EMAIL_FROM` + (`EMAIL` binding or `RESEND_API_KEY`) | Optional | Dev Inbox in dev | Auto-picks Cloudflare Email Service binding → Resend HTTP → triple-gated Dev Inbox |
+| `EMAIL_REPLY_TO` / `EMAIL_SECURITY_ALERTS` | Optional | Unset / `false` | Optional Reply-To header and opt-in welcome / password-change / role / ban alert emails |
 | `WEBHOOK_URL` + `WEBHOOK_SECRET` | Optional | Disabled | Sends HMAC-SHA256 signed lifecycle webhooks via `ctx.waitUntil()` |
 | `AUDIT_LOG_RETENTION_DAYS` | Optional | `90` | Daily cron trigger prunes expired sessions, verifications, rate limits, and old audit logs |
 

@@ -44,6 +44,8 @@ export interface ResolvedEdgeAuthConfig {
   };
   socialProviders: Record<string, { clientId: string; clientSecret: string }>;
   emailFrom?: string;
+  emailReplyTo?: string;
+  emailSecurityAlerts: boolean;
   hasRealEmailTransport: boolean;
 }
 
@@ -195,9 +197,11 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
   }
 
   const emailFrom = env.EMAIL_FROM?.trim() || undefined;
+  const emailReplyTo = env.EMAIL_REPLY_TO?.trim() || undefined;
   const hasRealEmailTransport = Boolean(
     emailFrom && (env.EMAIL || env.RESEND_API_KEY?.trim()),
   );
+  const emailSecurityAlerts = parseBool(env.EMAIL_SECURITY_ALERTS, false);
 
   // Auto-require email verification only when a real email transport is configured
   // (avoids day-1 lockout if user hasn't configured Resend/CF Email yet).
@@ -256,6 +260,8 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     },
     socialProviders,
     emailFrom,
+    emailReplyTo,
+    emailSecurityAlerts,
     hasRealEmailTransport,
   };
 }

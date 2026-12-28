@@ -135,18 +135,27 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
     else if (devAllowed) emailTransport = "dev-inbox";
 
     checks.push(
-      emailTransport === "noop"
+      env.EMAIL && !cfg.emailFrom
         ? {
             check: "email_transport",
             status: "warn",
-            message: "No production email transport configured; verification/reset emails will not send.",
-            fix: "Configure Cloudflare Email Service (send_email binding) or set RESEND_API_KEY + EMAIL_FROM.",
+            message:
+              "Cloudflare send_email binding (EMAIL) is attached, but EMAIL_FROM is not set.",
+            fix: 'Set EMAIL_FROM="Your App <noreply@yourdomain.com>" using your onboarded Cloudflare Email Service domain.',
           }
-        : {
-            check: "email_transport",
-            status: "pass",
-            message: `Email transport active: ${emailTransport}.`,
-          },
+        : emailTransport === "noop"
+          ? {
+              check: "email_transport",
+              status: "warn",
+              message:
+                "No production email transport configured; verification, invite, and reset emails will not send.",
+              fix: 'Add "send_email": [{ "name": "EMAIL" }] in wrangler.jsonc + EMAIL_FROM (Cloudflare Email Service), or set RESEND_API_KEY + EMAIL_FROM.',
+            }
+          : {
+              check: "email_transport",
+              status: "pass",
+              message: `Email transport active: ${emailTransport}${cfg.emailFrom ? ` (from ${cfg.emailFrom})` : ""}.`,
+            },
     );
 
     if (cfg.cookieDomainIgnoredPsl) {

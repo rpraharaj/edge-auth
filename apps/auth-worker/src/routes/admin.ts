@@ -1,13 +1,29 @@
 import { Hono } from "hono";
-import { checkEdgeRateLimit, dispatchLifecycleEvent, getClientIp } from "@edge-auth/cloudflare";
-import { createAuth, recordAuditLog } from "../auth.js";
-import { resolveConfig } from "../config.js";
+import {
+  checkEdgeRateLimit,
+  createPbkdf2PasswordHasher,
+  dispatchLifecycleEvent,
+  EmailDeliveryError,
+  getClientIp,
+  renderAuthEmail,
+} from "@edge-auth/cloudflare";
+import { createAuth, createWorkerEmailSender, recordAuditLog } from "../auth.js";
+import { isTripleGatedDevAllowed, resolveConfig } from "../config.js";
 import type { EdgeAuthEnv } from "../env.js";
 import { isCsrfRequestAllowed } from "../middleware/csrf.js";
 import { runDoctor } from "../rpc.js";
 
 interface AdminVariables {
   adminUserId: string;
+  adminEmail: string;
+}
+
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function randomTokenHex(byteLength = 24): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /**
@@ -38,7 +54,7 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     const auth = createAuth(c.env, c.executionCtx, c.req.raw, config);
     const session = await auth.api.getSession({ headers: c.req.raw.headers });
     const user = session?.user as
-      | { id: string; role?: string | null; banned?: boolean | null }
+      | { id: string; email?: string | null; role?: string | null; banned?: boolean | null }
       | undefined;
 
     if (!user) {
@@ -48,12 +64,97 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
       return c.json({ error: "EDGE_AUTH_FORBIDDEN" }, 403);
     }
     c.set("adminUserId", user.id);
+    c.set("adminEmail", user.email ?? "");
     await next();
   });
 
   app.get("/doctor", async (c) => {
     const report = await runDoctor(c.env, c.req.raw);
     return c.json(report);
+  });
+
+  /**
+   * Sends a diagnostic test email via the active transport (Cloudflare Email Service,
+   * Resend, or local Dev Inbox) and returns structured remediation hints on failure.
+   */
+  app.post("/test-email", async (c) => {
+    const config = resolveConfig(c.env, c.req.raw);
+    const body = (await c.req.json().catch(() => ({}))) as { to?: string };
+    const recipient = (body.to?.trim() || c.get("adminEmail")).toLowerCase();
+
+    if (!recipient || !SIMPLE_EMAIL_RE.test(recipient)) {
+      return c.json({ ok: false, error: "Provide a valid recipient email address." }, 400);
+    }
+
+    const sender = createWorkerEmailSender(c.env, config, c.req.raw);
+    if (sender.transport === "noop") {
+      return c.json(
+        {
+          ok: false,
+          transport: "noop",
+          code: "E_TRANSPORT_UNCONFIGURED",
+          error: "No email transport is configured.",
+          remediation:
+            'Add "send_email": [{ "name": "EMAIL" }] in wrangler.jsonc + EMAIL_FROM (Cloudflare Email Service), or set RESEND_API_KEY + EMAIL_FROM.',
+        },
+        400,
+      );
+    }
+
+    const rendered = renderAuthEmail({
+      brandName: config.brandName,
+      brandAccentColor: config.brandAccentColor,
+      heading: "Email delivery test succeeded",
+      body: `This diagnostic email was sent from ${config.brandName} using the "${sender.transport}" transport.`,
+      footer: `Sent from ${config.baseUrl} by an administrator.`,
+    });
+
+    try {
+      const outcome = await sender.send({
+        to: recipient,
+        subject: `[${config.brandName}] Email delivery test`,
+        ...rendered,
+        meta: { kind: "test" },
+      });
+
+      c.executionCtx.waitUntil(
+        recordAuditLog(c.env, {
+          event: "admin.test_email_sent",
+          userId: c.get("adminUserId"),
+          request: c.req.raw,
+          metadata: { transport: outcome.transport },
+        }),
+      );
+
+      return c.json({
+        ok: true,
+        transport: outcome.transport,
+        to: recipient,
+        messageId: outcome.messageId ?? null,
+      });
+    } catch (err) {
+      if (err instanceof EmailDeliveryError) {
+        return c.json(
+          {
+            ok: false,
+            transport: err.transport,
+            code: err.code,
+            error: err.message,
+            remediation: err.remediation ?? null,
+          },
+          502,
+        );
+      }
+      return c.json(
+        {
+          ok: false,
+          transport: sender.transport,
+          code: "E_DELIVERY_FAILED",
+          error: err instanceof Error ? err.message : "Test email delivery failed.",
+        },
+        502,
+      );
+    }
   });
 
   app.get("/users", async (c) => {
@@ -72,6 +173,228 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
 
     const rows = (await stmt.all()).results ?? [];
     return c.json({ users: rows });
+  });
+
+  /**
+   * Admin user invitation: works even when public `ALLOW_SIGNUP="false"`.
+   * Creates the user + unguessable credential placeholder, generates a 48-hour
+   * Better Auth `reset-password` verification token, and emails a branded setup link.
+   */
+  app.post("/users/invite", async (c) => {
+    const config = resolveConfig(c.env, c.req.raw);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      email?: string;
+      name?: string;
+      role?: string;
+    };
+
+    const email = body.email?.trim().toLowerCase() ?? "";
+    const name = body.name?.trim() || email.split("@")[0] || "User";
+    const role = body.role === "admin" ? "admin" : "user";
+
+    if (!email || !SIMPLE_EMAIL_RE.test(email)) {
+      return c.json({ error: "Provide a valid email address." }, 400);
+    }
+
+    const sender = createWorkerEmailSender(c.env, config, c.req.raw);
+    if (sender.transport === "noop") {
+      return c.json(
+        {
+          error:
+            "Configure an email transport (Cloudflare Email Service or Resend) before inviting users.",
+        },
+        400,
+      );
+    }
+
+    const existing = await c.env.DB.prepare(`SELECT "id" FROM "user" WHERE lower("email") = ? LIMIT 1`)
+      .bind(email)
+      .first<{ id: string }>();
+    if (existing) {
+      return c.json({ error: "A user with this email already exists." }, 409);
+    }
+
+    const userId = crypto.randomUUID();
+    const accountId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const hasher = createPbkdf2PasswordHasher();
+    const unguessableHash = await hasher.hash(randomTokenHex(32));
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO "user" ("id", "name", "email", "emailVerified", "role", "banned", "isAnonymous", "createdAt", "updatedAt")
+         VALUES (?, ?, ?, 1, ?, 0, 0, ?, ?)`,
+      ).bind(userId, name, email, role, nowIso, nowIso),
+      c.env.DB.prepare(
+        `INSERT INTO "account" ("id", "accountId", "providerId", "userId", "password", "createdAt", "updatedAt")
+         VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
+      ).bind(accountId, userId, userId, unguessableHash, nowIso, nowIso),
+    ]);
+
+    const token = randomTokenHex(24);
+    const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+    await c.env.DB.prepare(
+      `INSERT INTO "verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(crypto.randomUUID(), `reset-password:${token}`, userId, expiresAt, nowIso, nowIso)
+      .run();
+
+    const inviteUrl = `${config.baseUrl}/auth/reset-password?token=${encodeURIComponent(token)}`;
+    const rendered = renderAuthEmail({
+      brandName: config.brandName,
+      brandAccentColor: config.brandAccentColor,
+      heading: `You're invited to ${config.brandName}`,
+      body: `Hi ${name}, an administrator created your ${config.brandName} account${role === "admin" ? " with administrator access" : ""}. Click below to set your password and sign in (link expires in 48 hours).`,
+      ctaLabel: "Accept Invite & Set Password",
+      ctaUrl: inviteUrl,
+    });
+
+    let emailSent = true;
+    let deliveryError: { code: string; message: string; remediation?: string } | null = null;
+    try {
+      await sender.send({
+        to: email,
+        subject: `You're invited to ${config.brandName}`,
+        ...rendered,
+        meta: { kind: "invite", url: inviteUrl },
+      });
+    } catch (err) {
+      emailSent = false;
+      deliveryError =
+        err instanceof EmailDeliveryError
+          ? { code: err.code, message: err.message, remediation: err.remediation }
+          : {
+              code: "E_DELIVERY_FAILED",
+              message: err instanceof Error ? err.message : "Invite email delivery failed.",
+            };
+    }
+
+    c.executionCtx.waitUntil(
+      recordAuditLog(c.env, {
+        event: "admin.user_invited",
+        userId,
+        request: c.req.raw,
+        metadata: { actorAdminId: c.get("adminUserId"), role, emailSent },
+      }),
+    );
+
+    dispatchLifecycleEvent({
+      webhookUrl: c.env.WEBHOOK_URL,
+      webhookSecret: c.env.WEBHOOK_SECRET,
+      queue: c.env.AUTH_EVENTS_QUEUE,
+      event: "user.created",
+      data: { userId, email, name, emailVerified: true, invited: true },
+      ctx: c.executionCtx,
+      isProduction: config.isProduction,
+    });
+
+    if (!emailSent) {
+      return c.json(
+        {
+          ok: false,
+          userId,
+          emailSent: false,
+          error: deliveryError?.message ?? "User created, but invite email failed to deliver.",
+          code: deliveryError?.code,
+          remediation: deliveryError?.remediation,
+        },
+        502,
+      );
+    }
+
+    return c.json({ ok: true, userId, email, role, transport: sender.transport }, 201);
+  });
+
+  /**
+   * Admin-initiated password reset email for a specific user.
+   */
+  app.post("/users/:id/send-reset", async (c) => {
+    const config = resolveConfig(c.env, c.req.raw);
+    const targetUserId = c.req.param("id");
+    const target = await c.env.DB.prepare(
+      `SELECT "id", "email" FROM "user" WHERE "id" = ? LIMIT 1`,
+    )
+      .bind(targetUserId)
+      .first<{ id: string; email: string }>();
+
+    if (!target) {
+      return c.json({ error: "User not found." }, 404);
+    }
+
+    const sender = createWorkerEmailSender(c.env, config, c.req.raw);
+    if (sender.transport === "noop") {
+      return c.json(
+        { error: "Configure Cloudflare Email Service or Resend before sending reset emails." },
+        400,
+      );
+    }
+
+    const auth = createAuth(c.env, c.executionCtx, c.req.raw, config);
+    await auth.api.requestPasswordReset({
+      body: {
+        email: target.email,
+        redirectTo: `${config.baseUrl}/auth/reset-password`,
+      },
+    });
+
+    c.executionCtx.waitUntil(
+      recordAuditLog(c.env, {
+        event: "admin.password_reset_sent",
+        userId: target.id,
+        request: c.req.raw,
+        metadata: { actorAdminId: c.get("adminUserId"), transport: sender.transport },
+      }),
+    );
+
+    return c.json({ ok: true, transport: sender.transport });
+  });
+
+  /**
+   * Admin-initiated verification email resend for an unverified user.
+   */
+  app.post("/users/:id/resend-verification", async (c) => {
+    const config = resolveConfig(c.env, c.req.raw);
+    const targetUserId = c.req.param("id");
+    const target = await c.env.DB.prepare(
+      `SELECT "id", "email", "emailVerified" FROM "user" WHERE "id" = ? LIMIT 1`,
+    )
+      .bind(targetUserId)
+      .first<{ id: string; email: string; emailVerified: number }>();
+
+    if (!target) {
+      return c.json({ error: "User not found." }, 404);
+    }
+    if (target.emailVerified) {
+      return c.json({ error: "User email is already verified." }, 400);
+    }
+
+    const sender = createWorkerEmailSender(c.env, config, c.req.raw);
+    if (sender.transport === "noop") {
+      return c.json(
+        { error: "Configure Cloudflare Email Service or Resend before resending verification emails." },
+        400,
+      );
+    }
+
+    const auth = createAuth(c.env, c.executionCtx, c.req.raw, config);
+    await auth.api.sendVerificationEmail({
+      body: {
+        email: target.email,
+        callbackURL: config.baseUrl,
+      },
+    });
+
+    c.executionCtx.waitUntil(
+      recordAuditLog(c.env, {
+        event: "admin.verification_resent",
+        userId: target.id,
+        request: c.req.raw,
+        metadata: { actorAdminId: c.get("adminUserId"), transport: sender.transport },
+      }),
+    );
+
+    return c.json({ ok: true, transport: sender.transport });
   });
 
   app.post("/users/:id/revoke", async (c) => {
@@ -117,6 +440,12 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     const banned = body.banned !== false;
     const reason = typeof body.reason === "string" ? body.reason.slice(0, 256) : null;
 
+    const target = await c.env.DB.prepare(
+      `SELECT "email", "name" FROM "user" WHERE "id" = ? LIMIT 1`,
+    )
+      .bind(targetUserId)
+      .first<{ email: string; name: string }>();
+
     await c.env.DB.prepare(
       `UPDATE "user" SET "banned" = ?, "banReason" = ?, "updatedAt" = ? WHERE "id" = ?`,
     )
@@ -139,6 +468,35 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
       }),
     );
 
+    const config = resolveConfig(c.env, c.req.raw);
+    if (
+      target &&
+      config.emailSecurityAlerts &&
+      (config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw))
+    ) {
+      const sender = createWorkerEmailSender(c.env, config, c.req.raw);
+      const rendered = renderAuthEmail({
+        brandName: config.brandName,
+        brandAccentColor: config.brandAccentColor,
+        heading: banned ? "Account access suspended" : "Account access restored",
+        body: banned
+          ? `Hi ${target.name || "there"}, access to your ${config.brandName} account has been suspended by an administrator${reason ? ` (${reason})` : ""}.`
+          : `Hi ${target.name || "there"}, access to your ${config.brandName} account has been restored by an administrator.`,
+      });
+      c.executionCtx.waitUntil(
+        sender
+          .send({
+            to: target.email,
+            subject: banned
+              ? `${config.brandName}: Account access suspended`
+              : `${config.brandName}: Account access restored`,
+            ...rendered,
+            meta: { kind: "security-alert" },
+          })
+          .catch(() => {}),
+      );
+    }
+
     return c.json({ ok: true, banned });
   });
 
@@ -153,6 +511,12 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
       return c.json({ error: "Cannot demote your own admin account." }, 400);
     }
 
+    const target = await c.env.DB.prepare(
+      `SELECT "email", "name" FROM "user" WHERE "id" = ? LIMIT 1`,
+    )
+      .bind(targetUserId)
+      .first<{ email: string; name: string }>();
+
     await c.env.DB.prepare(`UPDATE "user" SET "role" = ?, "updatedAt" = ? WHERE "id" = ?`)
       .bind(role, new Date().toISOString(), targetUserId)
       .run();
@@ -165,6 +529,31 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
         metadata: { actorAdminId: c.get("adminUserId"), role },
       }),
     );
+
+    const config = resolveConfig(c.env, c.req.raw);
+    if (
+      target &&
+      config.emailSecurityAlerts &&
+      (config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw))
+    ) {
+      const sender = createWorkerEmailSender(c.env, config, c.req.raw);
+      const rendered = renderAuthEmail({
+        brandName: config.brandName,
+        brandAccentColor: config.brandAccentColor,
+        heading: "Your account role was updated",
+        body: `Hi ${target.name || "there"}, an administrator updated your ${config.brandName} role to "${role}".`,
+      });
+      c.executionCtx.waitUntil(
+        sender
+          .send({
+            to: target.email,
+            subject: `Security alert: ${config.brandName} role updated`,
+            ...rendered,
+            meta: { kind: "security-alert" },
+          })
+          .catch(() => {}),
+      );
+    }
 
     return c.json({ ok: true, role });
   });

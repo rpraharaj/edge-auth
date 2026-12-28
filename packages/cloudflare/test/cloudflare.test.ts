@@ -203,8 +203,74 @@ describe("@edge-auth/cloudflare rate limit, body bounds, email, webhooks, and DO
       },
     });
     expect(sender.transport).toBe("dev-inbox");
-    await sender.send({ to: "dev@example.com", subject: "Hi", html: "<p>Hi</p>", text: "Hi" });
+    const res = await sender.send({
+      to: "dev@example.com",
+      subject: "Hi",
+      html: "<p>Hi</p>",
+      text: "Hi",
+    });
+    expect(res.transport).toBe("dev-inbox");
     expect(captured).toEqual(["dev@example.com"]);
     expect(fnv1aShardIndex("user-1", 16)).toBe(fnv1aShardIndex("user-1", 16));
+  });
+
+  it("formats display names for Cloudflare Email Service send_email binding and surfaces error codes", async () => {
+    const sent: unknown[] = [];
+    const sender = createEmailSender({
+      from: "Edge Auth <noreply@example.com>",
+      replyTo: "Support <support@example.com>",
+      cloudflareEmailBinding: {
+        async send(msg) {
+          sent.push(msg);
+          return { messageId: "cf_msg_123" };
+        },
+      },
+    });
+
+    expect(sender.transport).toBe("cloudflare-email-service");
+    const outcome = await sender.send({
+      to: "user@example.com",
+      subject: "Welcome",
+      html: "<p>Hi</p>",
+      text: "Hi",
+      meta: { kind: "welcome" },
+    });
+    expect(outcome).toEqual({ transport: "cloudflare-email-service", messageId: "cf_msg_123" });
+    expect(sent[0]).toMatchObject({
+      to: "user@example.com",
+      from: { name: "Edge Auth", email: "noreply@example.com" },
+      replyTo: { name: "Support", email: "support@example.com" },
+    });
+
+    // Structured error mapping + sanitized onDeliveryFailure callback
+    const failures: Array<{ code: string; remediation?: string }> = [];
+    const failingSender = createEmailSender({
+      from: "noreply@example.com",
+      cloudflareEmailBinding: {
+        async send() {
+          const err = new Error("Plan restricted") as Error & { code: string };
+          err.code = "E_RECIPIENT_PLAN_RESTRICTED";
+          throw err;
+        },
+      },
+      onDeliveryFailure(info) {
+        failures.push({ code: info.code, remediation: info.remediation });
+      },
+    });
+
+    await expect(
+      failingSender.send({
+        to: "external@example.com",
+        subject: "Test",
+        html: "<p>Test</p>",
+        text: "Test",
+        meta: { kind: "test" },
+      }),
+    ).rejects.toMatchObject({
+      name: "EmailDeliveryError",
+      code: "E_RECIPIENT_PLAN_RESTRICTED",
+    });
+    expect(failures[0]?.code).toBe("E_RECIPIENT_PLAN_RESTRICTED");
+    expect(failures[0]?.remediation).toContain("Workers Paid");
   });
 });
