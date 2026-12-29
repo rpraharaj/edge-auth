@@ -145,6 +145,7 @@ export async function authenticateRequest(
       actorType: "human",
       user: sessionResult.user,
       session: sessionResult.session,
+      activeOrganizationId: sessionResult.session.activeOrganizationId ?? null,
     },
     setCookieHeaders: sessionResult.setCookieHeaders,
   };

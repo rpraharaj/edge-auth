@@ -88,10 +88,16 @@ Connect **Okta, Auth0, Keycloak, Authentik, ZITADEL, AWS Cognito, or any interna
        "discoveryUrl": "https://your-org.okta.com/.well-known/openid-configuration",
        "clientId": "0oa...",
        "clientSecret": "...",
-       "scopes": ["openid", "email", "profile"]
+       "scopes": ["openid", "email", "profile"],
+       "domains": ["acme.com"],
+       "hideFromLoginButtons": false
      }
    ]
    ```
+
+**Enterprise Email-Domain Auto-Discovery:**
+- Add `"domains": ["acme.com"]` to any `CUSTOM_OAUTH_PROVIDERS` entry so entering `alice@acme.com` on `/auth/sign-in` automatically queries `POST /api/edge-auth/sso/discover` and offers a 1-click **"Continue with Okta SSO"** prompt.
+- Set `"hideFromLoginButtons": true` to keep enterprise tenant names private on the public login page while still enabling domain-based SSO discovery.
 
 **Common OIDC Discovery URLs:**
 - **Okta:** `https://<org>.okta.com/.well-known/openid-configuration`

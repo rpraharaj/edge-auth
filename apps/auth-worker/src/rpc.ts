@@ -15,6 +15,7 @@ import {
 } from "@edge-auth/cloudflare";
 import { createAuth, recordAuditLog } from "./auth.js";
 import { isTripleGatedDevAllowed, parseRotatedSecrets, resolveConfig } from "./config.js";
+import { ensureAutoMigrated } from "./db/auto-migrate.js";
 import type { EdgeAuthEnv } from "./env.js";
 
 function toIso(value: Date | string | number | null | undefined): string {
@@ -47,6 +48,7 @@ function fromBase64Url(input: string): string | null {
 }
 
 export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<DoctorReport> {
+  await ensureAutoMigrated(env);
   const checks: DoctorCheck[] = [];
 
   const rotatedSecrets = parseRotatedSecrets(env.BETTER_AUTH_SECRETS);
@@ -89,26 +91,44 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
           },
   );
 
+  const orgsEnabled = env.ORGANIZATIONS_ENABLED?.trim().toLowerCase() === "true";
+
   // Check D1 binding & migrations
   try {
+    const required = [
+      "user",
+      "session",
+      "account",
+      "verification",
+      "jwks",
+      "apikey",
+      "passkey",
+      "rateLimit",
+      "audit_log",
+      ...(orgsEnabled ? ["organization", "member", "invitation"] : []),
+    ];
+    const placeholders = required.map(() => "?").join(", ");
     const tables = await env.DB.prepare(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('user', 'session', 'account', 'verification', 'jwks', 'apikey', 'passkey', 'rateLimit', 'audit_log')`,
-    ).all<{ name: string }>();
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`,
+    )
+      .bind(...required)
+      .all<{ name: string }>();
     const found = new Set((tables.results ?? []).map((r) => r.name));
-    const required = ["user", "session", "account", "verification", "jwks", "apikey", "passkey", "rateLimit", "audit_log"];
     const missing = required.filter((t) => !found.has(t));
     if (missing.length === 0) {
       checks.push({
         check: "d1_migrations",
         status: "pass",
-        message: "All required Better Auth 1.7 + audit D1 tables are present.",
+        message: orgsEnabled
+          ? "All required Better Auth 1.7 + audit + organization D1 tables are present."
+          : "All required Better Auth 1.7 + audit D1 tables are present.",
       });
     } else {
       checks.push({
         check: "d1_migrations",
         status: "fail",
         message: `Missing D1 tables: ${missing.join(", ")}`,
-        fix: "npx wrangler d1 migrations apply edge-auth-db --remote",
+        fix: "npx wrangler d1 migrations apply edge-auth-db --remote (or set AUTO_MIGRATE=true on self-hosted workerd)",
       });
     }
   } catch {
@@ -132,7 +152,8 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
     enabledProviders = cfg.oauthProviders.map((p) => p.id);
 
     if (cfg.emailFrom && env.EMAIL) emailTransport = "cloudflare-email-service";
-    else if (cfg.emailFrom && env.RESEND_API_KEY) emailTransport = "resend";
+    else if (cfg.emailFrom && env.RESEND_API_KEY?.trim()) emailTransport = "resend";
+    else if (cfg.emailFrom && cfg.emailWebhookUrl) emailTransport = "webhook";
     else if (devAllowed) emailTransport = "dev-inbox";
 
     checks.push(
@@ -150,7 +171,7 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
               status: "warn",
               message:
                 "No production email transport configured; verification, invite, and reset emails will not send.",
-              fix: 'Add "send_email": [{ "name": "EMAIL" }] in wrangler.jsonc + EMAIL_FROM (Cloudflare Email Service), or set RESEND_API_KEY + EMAIL_FROM.',
+              fix: 'Add "send_email": [{ "name": "EMAIL" }] + EMAIL_FROM, or set RESEND_API_KEY / EMAIL_WEBHOOK_URL + EMAIL_FROM.',
             }
           : {
               check: "email_transport",
@@ -224,6 +245,7 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
  */
 export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements EdgeAuthRpc {
   async verifySession(headers: Record<string, string>): Promise<VerifiedSessionResult | null> {
+    await ensureAutoMigrated(this.env);
     const auth = createAuth(this.env, this.ctx);
     const reqHeaders = new Headers();
     for (const [k, v] of Object.entries(headers)) {
@@ -250,6 +272,9 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
       banned?: boolean | null;
       isAnonymous?: boolean | null;
     };
+    const sessionRecord = session as typeof session & {
+      activeOrganizationId?: string | null;
+    };
 
     return {
       user: {
@@ -265,11 +290,12 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
         updatedAt: toIso(userRecord.updatedAt),
       },
       session: {
-        id: session.id,
-        userId: session.userId,
-        expiresAt: toIso(session.expiresAt),
-        ipAddress: session.ipAddress ?? null,
-        userAgent: session.userAgent ?? null,
+        id: sessionRecord.id,
+        userId: sessionRecord.userId,
+        expiresAt: toIso(sessionRecord.expiresAt),
+        ipAddress: sessionRecord.ipAddress ?? null,
+        userAgent: sessionRecord.userAgent ?? null,
+        activeOrganizationId: sessionRecord.activeOrganizationId ?? null,
       },
       actorType: "human",
       setCookieHeaders,

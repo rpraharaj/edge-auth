@@ -492,4 +492,206 @@ describe("edge-auth Worker runtime & security invariants", () => {
     expect(llmsText).not.toContain("okta_secret");
     expect(llmsText).not.toContain("li_secret_456");
   });
+
+  it("supports zero-downtime bidirectional pbkdf2 <-> scrypt password verification", async () => {
+    const baseDevEnv: EdgeAuthEnv = {
+      ...testEnv,
+      BETTER_AUTH_URL: "http://localhost:8787",
+      EDGE_AUTH_DEV_MODE: "true",
+      REQUIRE_EMAIL_VERIFICATION: "false",
+    };
+
+    // 1. Sign up under pbkdf2 (Free Tier default)
+    const pbkdf2Signup = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+        body: JSON.stringify({
+          name: "PBKDF2 User",
+          email: "pbkdf2-migrate@example.com",
+          password: "SuperStrongPassword123!",
+        }),
+      }),
+      { ...baseDevEnv, PASSWORD_HASHER: "pbkdf2" },
+      createExecutionContext(),
+    );
+    expect(pbkdf2Signup.status).toBe(200);
+
+    // 2. Sign in with that same user AFTER switching to scrypt (Paid Tier)
+    const scryptLoginOfPbkdf2 = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+        body: JSON.stringify({
+          email: "pbkdf2-migrate@example.com",
+          password: "SuperStrongPassword123!",
+        }),
+      }),
+      { ...baseDevEnv, PASSWORD_HASHER: "scrypt" },
+      createExecutionContext(),
+    );
+    expect(scryptLoginOfPbkdf2.status).toBe(200);
+
+    // 3. Sign up new user under scrypt, then sign in AFTER switching back to pbkdf2
+    const scryptSignup = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+        body: JSON.stringify({
+          name: "Scrypt User",
+          email: "scrypt-migrate@example.com",
+          password: "AnotherStrongPassword456!",
+        }),
+      }),
+      { ...baseDevEnv, PASSWORD_HASHER: "scrypt" },
+      createExecutionContext(),
+    );
+    expect(scryptSignup.status).toBe(200);
+
+    const pbkdf2LoginOfScrypt = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/sign-in/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+        body: JSON.stringify({
+          email: "scrypt-migrate@example.com",
+          password: "AnotherStrongPassword456!",
+        }),
+      }),
+      { ...baseDevEnv, PASSWORD_HASHER: "pbkdf2" },
+      createExecutionContext(),
+    );
+    expect(pbkdf2LoginOfScrypt.status).toBe(200);
+  });
+
+  it("discovers hidden enterprise OIDC SSO providers by email domain without leaking tenant buttons", async () => {
+    const ssoEnv: EdgeAuthEnv = {
+      ...testEnv,
+      BETTER_AUTH_URL: "https://auth.example.com",
+      EDGE_AUTH_DEV_MODE: "false",
+      CUSTOM_OAUTH_PROVIDERS: JSON.stringify([
+        {
+          providerId: "acme-okta",
+          name: "Acme Okta SSO",
+          discoveryUrl: "https://acme.okta.com/.well-known/openid-configuration",
+          clientId: "acme_cid",
+          clientSecret: "acme_csec",
+          domains: ["acme.com", "acme.io"],
+          hideFromLoginButtons: true,
+        },
+      ]),
+    };
+
+    const cfgRes = await worker.fetch(
+      new Request("https://auth.example.com/api/edge-auth/config"),
+      ssoEnv,
+      createExecutionContext(),
+    );
+    const cfg = (await cfgRes.json()) as {
+      socialProviders: string[];
+      ssoDiscoveryEnabled: boolean;
+    };
+    expect(cfg.ssoDiscoveryEnabled).toBe(true);
+    expect(cfg.socialProviders).not.toContain("acme-okta");
+
+    const hitRes = await worker.fetch(
+      new Request("https://auth.example.com/api/edge-auth/sso/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "Alice@ACME.com" }),
+      }),
+      ssoEnv,
+      createExecutionContext(),
+    );
+    expect(hitRes.status).toBe(200);
+    expect(await hitRes.json()).toEqual({
+      provider: { id: "acme-okta", name: "Acme Okta SSO" },
+    });
+
+    const missRes = await worker.fetch(
+      new Request("https://auth.example.com/api/edge-auth/sso/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "bob@other.org" }),
+      }),
+      ssoEnv,
+      createExecutionContext(),
+    );
+    expect(await missRes.json()).toEqual({ provider: null });
+  });
+
+  it("enables opt-in multi-tenant organizations, invite emails, and AUTO_MIGRATE idempotency", async () => {
+    const orgEnv: EdgeAuthEnv = {
+      ...testEnv,
+      BETTER_AUTH_URL: "http://localhost:8787",
+      EDGE_AUTH_DEV_MODE: "true",
+      REQUIRE_EMAIL_VERIFICATION: "false",
+      ORGANIZATIONS_ENABLED: "true",
+      AUTO_MIGRATE: "true",
+    };
+
+    const signup = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+        body: JSON.stringify({
+          name: "Org Founder",
+          email: "founder@orgtest.example",
+          password: "FounderPassword123!",
+        }),
+      }),
+      orgEnv,
+      createExecutionContext(),
+    );
+    expect(signup.status).toBe(200);
+    const cookie = signup.headers.get("set-cookie")?.split(";")[0] ?? "";
+    expect(cookie).toContain("better-auth.session_token=");
+
+    // Create organization
+    const createOrg = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/organization/create", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:8787",
+          Cookie: cookie,
+        },
+        body: JSON.stringify({ name: "Acme Corp", slug: "acme-corp" }),
+      }),
+      orgEnv,
+      createExecutionContext(),
+    );
+    expect(createOrg.status).toBe(200);
+    const orgData = (await createOrg.json()) as { id: string; slug: string };
+    expect(orgData.slug).toBe("acme-corp");
+
+    // Invite member and confirm org-invite email arrives in Dev Inbox
+    const inviteRes = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/organization/invite-member", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:8787",
+          Cookie: cookie,
+        },
+        body: JSON.stringify({
+          organizationId: orgData.id,
+          email: "teammate@orgtest.example",
+          role: "member",
+        }),
+      }),
+      orgEnv,
+      createExecutionContext(),
+    );
+    expect(inviteRes.status).toBe(200);
+
+    const inboxRes = await worker.fetch(
+      new Request("http://localhost:8787/__dev/emails/latest?to=teammate@orgtest.example"),
+      orgEnv,
+      createExecutionContext(),
+    );
+    expect(inboxRes.status).toBe(200);
+    const inboxData = (await inboxRes.json()) as { email: { kind: string; subject: string } };
+    expect(inboxData.email.kind).toBe("org-invite");
+    expect(inboxData.email.subject).toContain("Acme Corp");
+  });
 });

@@ -12,13 +12,14 @@ import {
   Shield,
   ShieldCheck,
 } from "lucide-react";
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { ApiKeysPanel } from "../components/ApiKeysPanel.js";
 import { OtpInput } from "../components/OtpInput.js";
 import { SocialProviderIcon } from "../components/SocialIcons.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
 import { TurnstileWidget } from "../components/TurnstileWidget.js";
 import {
+  discoverSsoProvider,
   extractApiError,
   isPasskeySupported,
   postAuthJson,
@@ -109,7 +110,33 @@ export function AuthView({
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [discoveredSso, setDiscoveredSso] = useState<{ id: string; name: string } | null>(null);
   const [message, setMessage] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!config.ssoDiscoveryEnabled || (mode !== "sign-in" && mode !== "sign-up")) {
+      setDiscoveredSso(null);
+      return;
+    }
+    const trimmed = email.trim();
+    const at = trimmed.lastIndexOf("@");
+    if (at <= 0 || !trimmed.slice(at + 1).includes(".")) {
+      setDiscoveredSso(null);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void discoverSsoProvider(trimmed).then((match) => {
+        if (!cancelled) setDiscoveredSso(match);
+      });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [config.ssoDiscoveryEnabled, email, mode]);
 
   const passkeysAvailable = useMemo(
     () => config.passkeys && isPasskeySupported(),
@@ -624,6 +651,33 @@ export function AuthView({
                   onChange={(e) => setEmail(e.target.value)}
                   className="ea-input"
                 />
+                {discoveredSso && (
+                  <div
+                    className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
+                    style={{
+                      background: "color-mix(in srgb, var(--brand-accent) 10%, var(--bg-surface))",
+                      borderColor: "color-mix(in srgb, var(--brand-accent) 35%, var(--border-subtle))",
+                    }}
+                  >
+                    <div className="min-w-0 text-xs">
+                      <p className="font-semibold" style={{ color: "var(--text-primary)" }}>
+                        Enterprise SSO available
+                      </p>
+                      <p className="truncate" style={{ color: "var(--text-secondary)" }}>
+                        Sign in with {discoveredSso.name}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || passkeyBusy}
+                      onClick={() => void handleSocialSignIn(discoveredSso.id)}
+                      className="ea-btn-primary !min-h-[36px] shrink-0 px-3 text-xs"
+                    >
+                      Continue
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 

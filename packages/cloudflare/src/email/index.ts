@@ -1,3 +1,6 @@
+import { signHmacSha256 } from "../crypto/index.js";
+import { isSafeWebhookUrl } from "../webhooks/index.js";
+
 export interface CloudflareEmailAddress {
   email: string;
   name: string;
@@ -31,6 +34,7 @@ export type EmailKind =
   | "change-email"
   | "delete-account"
   | "invite"
+  | "org-invite"
   | "welcome"
   | "security-alert"
   | "test";
@@ -61,7 +65,12 @@ export interface DevEmailRecord {
   createdAt: string;
 }
 
-export type EmailTransportName = "cloudflare-email-service" | "resend" | "dev-inbox" | "noop";
+export type EmailTransportName =
+  | "cloudflare-email-service"
+  | "resend"
+  | "webhook"
+  | "dev-inbox"
+  | "noop";
 
 export interface EmailSendOutcome {
   transport: EmailTransportName;
@@ -86,6 +95,12 @@ export interface CreateEmailSenderOptions {
   replyTo?: string;
   cloudflareEmailBinding?: CloudflareSendEmailBinding;
   resendApiKey?: string;
+  /** Optional vendor-neutral signed HTTP webhook URL (Postmark/Mailgun/SES/internal SMTP relay) */
+  webhookUrl?: string;
+  /** Optional HMAC-SHA256 signing secret for the email webhook transport */
+  webhookSecret?: string;
+  /** Explicitly allow private/loopback webhook relay URLs on self-hosted VPC/Docker networks */
+  webhookAllowPrivate?: boolean;
   /** Only provided when triple-gated dev mode is active on loopback */
   devInboxWriter?: (record: DevEmailRecord) => Promise<void>;
   /** Optional sanitized delivery-failure observer (never receives OTPs, URLs, or bodies) */
@@ -332,6 +347,105 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
     };
   }
 
+  if (options.webhookUrl && from) {
+    const webhookUrl = options.webhookUrl.trim();
+    const webhookSecret = options.webhookSecret?.trim() || undefined;
+    const allowPrivate = options.webhookAllowPrivate === true;
+    return {
+      transport: "webhook",
+      async send(payload) {
+        if (!isSafeWebhookUrl(webhookUrl, { isProduction: !allowPrivate })) {
+          const code = "E_WEBHOOK_BLOCKED_SSRF";
+          const message =
+            "EMAIL_WEBHOOK_URL blocked by anti-SSRF policy (requires public HTTPS unless EMAIL_WEBHOOK_ALLOW_PRIVATE=true).";
+          const remediation =
+            "Use a public HTTPS endpoint or set EMAIL_WEBHOOK_ALLOW_PRIVATE=true for a self-hosted VPC/Docker mail relay.";
+          await options.onDeliveryFailure?.({
+            transport: "webhook",
+            code,
+            message,
+            remediation,
+            kind: payload.meta?.kind ?? "generic",
+          });
+          throw new EmailDeliveryError({
+            code,
+            transport: "webhook",
+            message,
+            remediation,
+          });
+        }
+
+        const replyToRaw = payload.replyTo
+          ? sanitizeHeaderValue(payload.replyTo)
+          : defaultReplyTo;
+        const deliveryId = crypto.randomUUID();
+        const tsSeconds = Math.floor(Date.now() / 1000).toString();
+        const body = JSON.stringify({
+          id: deliveryId,
+          from,
+          to: sanitizeHeaderValue(payload.to),
+          subject: sanitizeHeaderValue(payload.subject),
+          html: payload.html,
+          text: payload.text,
+          ...(replyToRaw ? { replyTo: replyToRaw } : {}),
+          kind: payload.meta?.kind ?? "generic",
+          timestamp: new Date().toISOString(),
+        });
+
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          "X-Edge-Auth-Delivery-Id": deliveryId,
+          "X-Edge-Auth-Timestamp": tsSeconds,
+        };
+        if (webhookSecret) {
+          const sig = await signHmacSha256(webhookSecret, `${tsSeconds}.${body}`);
+          headers["X-Edge-Auth-Signature"] = `v1=${sig}`;
+        }
+
+        const res = await fetchImpl(webhookUrl, {
+          method: "POST",
+          redirect: "error",
+          headers,
+          body,
+          signal: AbortSignal.timeout(10_000),
+        });
+        const respBody = (await res.json().catch(() => ({}))) as {
+          id?: string;
+          messageId?: string;
+          message?: string;
+        };
+        if (!res.ok) {
+          const code = `EMAIL_WEBHOOK_${res.status}`;
+          const message =
+            respBody.message || `Email webhook delivery failed with status ${res.status}`;
+          const remediation = "Verify EMAIL_WEBHOOK_URL, EMAIL_WEBHOOK_SECRET, and relay availability.";
+          await options.onDeliveryFailure?.({
+            transport: "webhook",
+            code,
+            message,
+            remediation,
+            kind: payload.meta?.kind ?? "generic",
+          });
+          throw new EmailDeliveryError({
+            code,
+            transport: "webhook",
+            message,
+            remediation,
+          });
+        }
+        return {
+          transport: "webhook",
+          messageId:
+            typeof respBody.messageId === "string"
+              ? respBody.messageId
+              : typeof respBody.id === "string"
+                ? respBody.id
+                : deliveryId,
+        };
+      },
+    };
+  }
+
   if (options.devInboxWriter) {
     const write = options.devInboxWriter;
     return {
@@ -362,7 +476,8 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
         JSON.stringify({
           level: "warn",
           event: "email.transport_unconfigured",
-          message: "Configure EMAIL binding or RESEND_API_KEY + EMAIL_FROM to send auth emails.",
+          message:
+            "Configure EMAIL binding, RESEND_API_KEY, or EMAIL_WEBHOOK_URL + EMAIL_FROM to send auth emails.",
         }),
       );
       return { transport: "noop" };

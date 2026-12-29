@@ -25,6 +25,10 @@ export interface CustomOAuthProviderConfig {
   scopes: string[];
   pkce: boolean;
   requireIdTokenVerification?: boolean;
+  /** Optional email domains routed to this enterprise SSO provider (e.g. ["acme.com"]) */
+  domains?: string[];
+  /** When true, hides the button from the public login screen while still enabling email-domain SSO discovery */
+  hideFromLoginButtons?: boolean;
 }
 
 /**
@@ -272,6 +276,19 @@ export function parseCustomOAuthProviders(
           .slice(0, 20)
       : ["openid", "email", "profile"];
 
+    const rawDomains = Array.isArray(item.domains)
+      ? item.domains
+          .filter((d): d is string => typeof d === "string")
+          .map((d) => d.trim().toLowerCase().replace(/^@+/, ""))
+          .filter((d) =>
+            /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(
+              d,
+            ),
+          )
+          .slice(0, 25)
+      : [];
+    const hideFromLoginButtons = item.hideFromLoginButtons === true;
+
     seen.add(providerId);
     out.push({
       providerId,
@@ -285,8 +302,32 @@ export function parseCustomOAuthProviders(
       scopes,
       pkce: item.pkce !== false,
       ...(discoveryUrl ? { requireIdTokenVerification: true } : {}),
+      ...(rawDomains.length > 0 ? { domains: rawDomains } : {}),
+      ...(hideFromLoginButtons ? { hideFromLoginButtons: true } : {}),
     });
   }
 
   return out;
+}
+
+/**
+ * Matches a user email's domain against configured enterprise SSO providers
+ * (`CUSTOM_OAUTH_PROVIDERS` entries that declare `domains`).
+ */
+export function discoverSsoProviderByEmail(
+  email: string,
+  customProviders: readonly CustomOAuthProviderConfig[],
+): { id: string; name: string } | null {
+  const trimmed = email.trim().toLowerCase();
+  const atIdx = trimmed.lastIndexOf("@");
+  if (atIdx <= 0 || atIdx === trimmed.length - 1) return null;
+  const domain = trimmed.slice(atIdx + 1);
+  if (!domain || !domain.includes(".")) return null;
+
+  for (const provider of customProviders) {
+    if (provider.domains?.includes(domain)) {
+      return { id: provider.providerId, name: provider.name };
+    }
+  }
+  return null;
 }

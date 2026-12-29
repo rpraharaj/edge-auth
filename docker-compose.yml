@@ -1,0 +1,40 @@
+# Self-hosted edge-auth on Cloudflare's open-source `workerd` runtime.
+#
+# Quick start:
+#   1. cp .dev.vars.example .env.workerd
+#   2. Edit .env.workerd (set BETTER_AUTH_SECRET, BETTER_AUTH_URL, TRUSTED_PROXY_IP_HEADER, etc.)
+#   3. docker compose up --build
+#
+# Place Caddy, Nginx, Traefik, or a cloud load balancer in front for HTTPS termination.
+
+services:
+  edge-auth:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    command:
+      - --experimental
+      - --data-dir=/data
+      - --env-file=/run/secrets/edge-auth.env
+    volumes:
+      - edge_auth_data:/data
+      - ./.env.workerd:/run/secrets/edge-auth.env:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    # Optional: Multi-machine workerd clustering backed by S3 / R2 / GCS (experimental)
+    # environment:
+    #   WORKERD_CLUSTER_BUCKET: "s3://your-bucket/edge-auth"
+    #   WORKERD_CLUSTER_KEY: "64-hex-char-shared-cluster-key"
+    #   AWS_ENDPOINT_URL: "https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
+    #   AWS_REGION: "auto"
+    #   AWS_ACCESS_KEY_ID: "..."
+    #   AWS_SECRET_ACCESS_KEY: "..."
+
+volumes:
+  edge_auth_data:

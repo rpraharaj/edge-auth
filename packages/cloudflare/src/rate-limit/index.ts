@@ -7,13 +7,63 @@ export interface RateLimitCheckResult {
   skipped: boolean;
 }
 
+export const TRUSTED_PROXY_IP_HEADERS = [
+  "cf-connecting-ip",
+  "x-forwarded-for",
+  "x-real-ip",
+  "true-client-ip",
+] as const;
+
+export type TrustedProxyIpHeader = (typeof TRUSTED_PROXY_IP_HEADERS)[number];
+
+const TRUSTED_PROXY_IP_HEADER_SET = new Set<string>(TRUSTED_PROXY_IP_HEADERS);
+
+export function parseTrustedProxyIpHeader(raw?: string): TrustedProxyIpHeader | undefined {
+  const normalized = raw?.trim().toLowerCase();
+  if (!normalized || !TRUSTED_PROXY_IP_HEADER_SET.has(normalized)) {
+    return undefined;
+  }
+  return normalized as TrustedProxyIpHeader;
+}
+
+export interface GetClientIpOptions {
+  isDev?: boolean;
+  /**
+   * Opt-in header for self-hosted `workerd` behind a trusted reverse proxy
+   * (Caddy, Nginx, Traefik, K8s Ingress). When unset (Cloudflare Workers default),
+   * strictly reads `cf-connecting-ip` only.
+   */
+  trustedProxyIpHeader?: TrustedProxyIpHeader;
+  /**
+   * Number of trusted reverse-proxy hops when `trustedProxyIpHeader === "x-forwarded-for"`.
+   * Defaults to 1 (picks the right-most proxy-appended IP so client-supplied left values cannot spoof).
+   */
+  trustedProxyHops?: number;
+}
+
 /**
- * Extracts client IP strictly from Cloudflare's edge-injected `cf-connecting-ip` header.
- * Never trusts spoofable `x-forwarded-for` in production.
+ * Extracts client IP safely:
+ * - On Cloudflare Workers (default): strictly reads edge-injected `cf-connecting-ip`.
+ * - On self-hosted `workerd` with explicit `trustedProxyIpHeader`: reads ONLY that header
+ *   (and uses the right-most trusted hop for `x-forwarded-for` to prevent client spoofing).
  */
-export function getClientIp(request: Request, options: { isDev?: boolean } = {}): string {
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  if (cfIp) return cfIp;
+export function getClientIp(request: Request, options: GetClientIpOptions = {}): string {
+  const headerName = options.trustedProxyIpHeader ?? "cf-connecting-ip";
+  const raw = request.headers.get(headerName)?.trim();
+  if (raw) {
+    if (headerName === "x-forwarded-for") {
+      const parts = raw
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (parts.length > 0) {
+        const hops = Math.max(1, Math.min(Math.floor(options.trustedProxyHops ?? 1), 10));
+        return parts[Math.max(0, parts.length - hops)]!;
+      }
+    } else {
+      return raw;
+    }
+  }
   if (options.isDev) {
     return "127.0.0.1";
   }

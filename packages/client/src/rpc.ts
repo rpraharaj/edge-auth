@@ -19,6 +19,7 @@ export interface EdgeAuthSession {
   expiresAt: string;
   ipAddress: string | null;
   userAgent: string | null;
+  activeOrganizationId?: string | null;
 }
 
 export interface VerifiedSessionResult {
@@ -44,6 +45,7 @@ export interface VerifiedIdentity {
   actorType: ActorType;
   user?: EdgeAuthUser;
   session?: EdgeAuthSession;
+  activeOrganizationId?: string | null;
   scopes?: string[];
   keyId?: string;
 }

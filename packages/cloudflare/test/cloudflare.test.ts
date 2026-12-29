@@ -3,10 +3,12 @@ import {
   createEmailSender,
   createPbkdf2PasswordHasher,
   dispatchLifecycleEvent,
+  EmailDeliveryError,
   getClientIp,
   isOriginAllowed,
   isPublicSuffixCookieDomain,
   isSafeWebhookUrl,
+  parseTrustedProxyIpHeader,
   parseTurnstileHostnames,
   readBoundedText,
   signHmacSha256,
@@ -323,5 +325,104 @@ describe("@edge-auth/cloudflare rate limit, body bounds, email, webhooks, and DO
     });
     expect(sent[0]?.subject).not.toContain("\r");
     expect(sent[0]?.subject).not.toContain("\n");
+  });
+
+  it("extracts client IP safely with opt-in TRUSTED_PROXY_IP_HEADER and resists XFF spoofing", () => {
+    expect(parseTrustedProxyIpHeader("x-forwarded-for")).toBe("x-forwarded-for");
+    expect(parseTrustedProxyIpHeader("X-REAL-IP")).toBe("x-real-ip");
+    expect(parseTrustedProxyIpHeader("x-custom-spoof")).toBeUndefined();
+
+    const spoofedReq = new Request("https://auth.example.com/api/auth/sign-in/email", {
+      headers: {
+        "cf-connecting-ip": "1.1.1.1",
+        "x-forwarded-for": "9.9.9.9, 203.0.113.42",
+        "x-real-ip": "198.51.100.7",
+      },
+    });
+
+    // Cloudflare default ignores x-forwarded-for and reads cf-connecting-ip strictly
+    expect(getClientIp(spoofedReq)).toBe("1.1.1.1");
+
+    // Self-hosted behind Caddy/Nginx with x-forwarded-for reads right-most proxy-appended IP (ignores spoofed left IP)
+    expect(
+      getClientIp(spoofedReq, { trustedProxyIpHeader: "x-forwarded-for", trustedProxyHops: 1 }),
+    ).toBe("203.0.113.42");
+    expect(
+      getClientIp(spoofedReq, { trustedProxyIpHeader: "x-forwarded-for", trustedProxyHops: 2 }),
+    ).toBe("9.9.9.9");
+
+    // Self-hosted with x-real-ip reads ONLY x-real-ip (ignores forged cf-connecting-ip)
+    expect(getClientIp(spoofedReq, { trustedProxyIpHeader: "x-real-ip" })).toBe("198.51.100.7");
+  });
+
+  it("delivers HMAC-signed emails via webhook transport and enforces anti-SSRF unless explicitly private", async () => {
+    // Blocks metadata/private URLs by default
+    const blockedSender = createEmailSender({
+      from: "edge-auth <noreply@example.com>",
+      webhookUrl: "http://169.254.169.254/latest/meta-data/",
+      webhookSecret: "whsec_email_test",
+    });
+    expect(blockedSender.transport).toBe("webhook");
+    await expect(
+      blockedSender.send({
+        to: "user@example.com",
+        subject: "Test",
+        html: "<p>Hi</p>",
+        text: "Hi",
+      }),
+    ).rejects.toBeInstanceOf(EmailDeliveryError);
+
+    // Signs public HTTPS webhook payloads with valid HMAC-SHA256 and redirect: error
+    let capturedSig = "";
+    let capturedTs = "";
+    let capturedBody = "";
+    let capturedRedirect: RequestRedirect | undefined;
+
+    const okSender = createEmailSender({
+      from: "edge-auth <noreply@example.com>",
+      webhookUrl: "https://mail-relay.example.com/send",
+      webhookSecret: "whsec_email_test_secret",
+      fetchImpl: async (_url, init) => {
+        const headers = init?.headers as Record<string, string>;
+        capturedSig = headers["X-Edge-Auth-Signature"] ?? "";
+        capturedTs = headers["X-Edge-Auth-Timestamp"] ?? "";
+        capturedBody = String(init?.body ?? "");
+        capturedRedirect = init?.redirect;
+        return new Response(JSON.stringify({ messageId: "relay_msg_1" }), { status: 200 });
+      },
+    });
+
+    const outcome = await okSender.send({
+      to: "user@example.com",
+      subject: "Verify",
+      html: "<p>Verify</p>",
+      text: "Verify",
+      meta: { kind: "verify-email" },
+    });
+    expect(outcome).toEqual({ transport: "webhook", messageId: "relay_msg_1" });
+    expect(capturedRedirect).toBe("error");
+    expect(capturedSig.startsWith("v1=")).toBe(true);
+    expect(
+      await verifyHmacSha256(
+        "whsec_email_test_secret",
+        `${capturedTs}.${capturedBody}`,
+        capturedSig.slice(3),
+      ),
+    ).toBe(true);
+
+    // Explicitly allows internal Docker/VPC relay when webhookAllowPrivate: true
+    const privateSender = createEmailSender({
+      from: "edge-auth <noreply@example.com>",
+      webhookUrl: "http://mail-relay:8025/send",
+      webhookAllowPrivate: true,
+      fetchImpl: async () => new Response(JSON.stringify({ id: "local_1" }), { status: 202 }),
+    });
+    const localOutcome = await privateSender.send({
+      to: "user@example.com",
+      subject: "Local relay",
+      html: "<p>Ok</p>",
+      text: "Ok",
+    });
+    expect(localOutcome).toEqual({ transport: "webhook", messageId: "local_1" });
   });
 });

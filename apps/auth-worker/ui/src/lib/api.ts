@@ -11,6 +11,8 @@ export interface PublicAuthConfig {
   hostedUiEnabled: boolean;
   passwordLogin: boolean;
   allowSignup: boolean;
+  organizationsEnabled?: boolean;
+  ssoDiscoveryEnabled?: boolean;
   socialProviders: string[];
   oauthProviders?: PublicOAuthProvider[];
   passkeys: boolean;
@@ -32,6 +34,7 @@ export interface SessionData {
   session: {
     id: string;
     expiresAt: string;
+    activeOrganizationId?: string | null;
   };
 }
 
@@ -39,6 +42,22 @@ export async function fetchPublicConfig(): Promise<PublicAuthConfig> {
   const res = await fetch("/api/edge-auth/config", { credentials: "include" });
   if (!res.ok) throw new Error("Failed to load auth configuration.");
   return (await res.json()) as PublicAuthConfig;
+}
+
+export async function discoverSsoProvider(
+  email: string,
+): Promise<{ id: string; name: string } | null> {
+  const res = await fetch("/api/edge-auth/sso/discover", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email }),
+  });
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => ({}))) as {
+    provider?: { id: string; name: string } | null;
+  };
+  return data.provider ?? null;
 }
 
 export async function fetchCurrentSession(): Promise<SessionData | null> {

@@ -19,6 +19,7 @@
     "dev:demo": "wrangler dev -c wrangler.jsonc -c examples/hono-rpc/wrangler.jsonc",
     "dev:ui": "pnpm --filter @edge-auth/worker dev:ui",
     "build": "pnpm --filter @edge-auth/cloudflare build && pnpm --filter @edge-auth/client build && pnpm --filter @edge-auth/worker build",
+    "build:workerd": "node scripts/build-workerd.mjs",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm --filter @edge-auth/cloudflare test && pnpm --filter @edge-auth/client test && pnpm --filter @edge-auth/worker test",
     "db:migrate:local": "wrangler d1 migrations apply edge-auth-db --local",

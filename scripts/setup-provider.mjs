@@ -223,23 +223,54 @@ Options:
       const scopesCsv =
         typeof args.scopes === "string" ? args.scopes : await ask("Scopes (comma-separated)", "openid,email,profile");
       const scopes = scopesCsv.split(",").map((s) => s.trim()).filter(Boolean);
+      const domainsCsv =
+        typeof args.domains === "string"
+          ? args.domains
+          : typeof args["client-id"] === "string"
+            ? ""
+            : await ask("Enterprise SSO email domains (optional comma-separated, e.g. acme.com)", "");
+      const domains = domainsCsv
+        .split(",")
+        .map((d) => d.trim().toLowerCase().replace(/^@+/, ""))
+        .filter(Boolean);
+      const hideFromLoginButtons = args["hide-button"] === true || args["hide-button"] === "true";
 
-      const entry = { providerId: id, name, discoveryUrl, clientId, clientSecret, scopes, pkce: true };
+      const entry = {
+        providerId: id,
+        name,
+        discoveryUrl,
+        clientId,
+        clientSecret,
+        scopes,
+        pkce: true,
+        ...(domains.length > 0 ? { domains } : {}),
+        ...(hideFromLoginButtons ? { hideFromLoginButtons: true } : {}),
+      };
       await applySecrets(target, { CUSTOM_OAUTH_PROVIDERS: JSON.stringify([entry]) });
       console.log(`Custom OIDC provider "${name}" (${id}) configured.`);
       return;
     }
 
     if (providerId === "email") {
-      console.log("\nCloudflare Email Service setup:");
-      console.log("  1. Onboard your domain in Cloudflare Dashboard -> Compute -> Email Service -> Email Sending");
-      console.log('  2. Uncomment "send_email": [{ "name": "EMAIL" }] in wrangler.jsonc\n');
+      console.log("\nEmail transport setup (Cloudflare Email Service, Resend, or Signed Email Webhook):");
+      console.log("  - Native CF Email: onboard domain in Dashboard -> Compute -> Email Service & uncomment send_email in wrangler.jsonc");
+      console.log("  - Resend: set RESEND_API_KEY + EMAIL_FROM");
+      console.log("  - Self-hosted / custom relay: set EMAIL_WEBHOOK_URL + EMAIL_WEBHOOK_SECRET + EMAIL_FROM\n");
       const emailFrom = typeof args.from === "string" ? args.from : await ask("EMAIL_FROM", "edge-auth <noreply@yourdomain.com>");
       const replyTo = typeof args["reply-to"] === "string" ? args["reply-to"] : await ask("EMAIL_REPLY_TO (optional)", "");
-      const resendKey = typeof args["resend-key"] === "string" ? args["resend-key"] : await ask("RESEND_API_KEY (optional Free-Tier fallback)", "");
+      const resendKey = typeof args["resend-key"] === "string" ? args["resend-key"] : await ask("RESEND_API_KEY (optional)", "");
+      const webhookUrl = typeof args["webhook-url"] === "string" ? args["webhook-url"] : await ask("EMAIL_WEBHOOK_URL (optional custom relay)", "");
+      const webhookSecret =
+        webhookUrl && typeof args["webhook-secret"] === "string"
+          ? args["webhook-secret"]
+          : webhookUrl
+            ? await ask("EMAIL_WEBHOOK_SECRET (optional HMAC-SHA256 secret)", "")
+            : "";
       const pairs = { EMAIL_FROM: emailFrom };
       if (replyTo) pairs.EMAIL_REPLY_TO = replyTo;
       if (resendKey) pairs.RESEND_API_KEY = resendKey;
+      if (webhookUrl) pairs.EMAIL_WEBHOOK_URL = webhookUrl;
+      if (webhookSecret) pairs.EMAIL_WEBHOOK_SECRET = webhookSecret;
       await applySecrets(target, pairs);
       return;
     }

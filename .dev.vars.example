@@ -21,7 +21,11 @@ ADMIN_EMAILS="admin@example.com"
 # DISCORD_CLIENT_SECRET=""
 
 # Optional: Custom OIDC / OAuth 2.0 SSO (Okta, Auth0, Keycloak, Authentik, AWS Cognito)
-# CUSTOM_OAUTH_PROVIDERS='[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://your-org.okta.com/.well-known/openid-configuration","clientId":"...","clientSecret":"..."}]'
+# Supports optional "domains":["acme.com"] and "hideFromLoginButtons":true for enterprise SSO discovery
+# CUSTOM_OAUTH_PROVIDERS='[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://your-org.okta.com/.well-known/openid-configuration","clientId":"...","clientSecret":"...","domains":["acme.com"]}]'
+
+# Optional: Multi-Tenant Organizations & RBAC (Teams, Roles, Invitations)
+# ORGANIZATIONS_ENABLED="true"
 
 # Optional: Turnstile Bot Protection (canonical Siteverify)
 # TURNSTILE_SITE_KEY=""
@@ -31,10 +35,19 @@ ADMIN_EMAILS="admin@example.com"
 # Optional: Transactional & User Management Email
 # Option 1 (Native): Attach "send_email": [{ "name": "EMAIL" }] in wrangler.jsonc + set EMAIL_FROM
 # Option 2 (Free-Tier arbitrary recipients): Set RESEND_API_KEY + EMAIL_FROM
+# Option 3 (Self-hosted / vendor-neutral): Set EMAIL_WEBHOOK_URL + EMAIL_WEBHOOK_SECRET + EMAIL_FROM
 # EMAIL_FROM="edge-auth <noreply@yourdomain.com>"
 # EMAIL_REPLY_TO="Support <support@yourdomain.com>"
 # EMAIL_SECURITY_ALERTS="true"
 # RESEND_API_KEY=""
+# EMAIL_WEBHOOK_URL="https://mail-relay.yourdomain.com/send"
+# EMAIL_WEBHOOK_SECRET=""
+# EMAIL_WEBHOOK_ALLOW_PRIVATE="false"
+
+# Optional: Self-Hosted workerd (Docker / Kubernetes / Reverse Proxy)
+# AUTO_MIGRATE="true"
+# TRUSTED_PROXY_IP_HEADER="x-forwarded-for"
+# TRUSTED_PROXY_HOPS="1"
 
 # Optional: Lifecycle Webhooks (HMAC-SHA256 signed)
 # WEBHOOK_URL="https://api.example.com/webhooks/edge-auth"

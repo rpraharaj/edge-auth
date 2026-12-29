@@ -30,6 +30,12 @@ export interface EdgeAuthEnv {
   REQUIRE_EMAIL_VERIFICATION?: string;
   SESSION_COOKIE_CACHE_SECONDS?: string;
   AUDIT_LOG_RETENTION_DAYS?: string;
+  ORGANIZATIONS_ENABLED?: string;
+
+  // Self-Hosted workerd & Reverse-Proxy Controls
+  AUTO_MIGRATE?: string;
+  TRUSTED_PROXY_IP_HEADER?: string;
+  TRUSTED_PROXY_HOPS?: string;
 
   // UI, Branding & Discovery Toggles
   HOSTED_UI_ENABLED?: string;
@@ -86,11 +92,14 @@ export interface EdgeAuthEnv {
   TURNSTILE_SECRET?: string;
   TURNSTILE_HOSTNAMES?: string;
 
-  // Email (Cloudflare Email Service binding `EMAIL` or Resend HTTP fallback)
+  // Email (Cloudflare Email Service binding `EMAIL`, Resend HTTP, or Signed Email Webhook)
   EMAIL_FROM?: string;
   EMAIL_REPLY_TO?: string;
   EMAIL_SECURITY_ALERTS?: string;
   RESEND_API_KEY?: string;
+  EMAIL_WEBHOOK_URL?: string;
+  EMAIL_WEBHOOK_SECRET?: string;
+  EMAIL_WEBHOOK_ALLOW_PRIVATE?: string;
 
   // Lifecycle Webhooks
   WEBHOOK_URL?: string;

@@ -1,7 +1,9 @@
 import {
   isPublicSuffixCookieDomain,
   parseTrustedOrigins,
+  parseTrustedProxyIpHeader,
   parseTurnstileHostnames,
+  type TrustedProxyIpHeader,
 } from "@edge-auth/cloudflare";
 import type { EdgeAuthEnv } from "./env.js";
 import {
@@ -30,6 +32,9 @@ export interface ResolvedEdgeAuthConfig {
   baseUrl: string;
   isProduction: boolean;
   isDevModeFlag: boolean;
+  autoMigrate: boolean;
+  trustedProxyIpHeader?: TrustedProxyIpHeader;
+  trustedProxyHops: number;
   trustedOriginPatterns: string[];
   cookieDomain?: string;
   cookieDomainIgnoredPsl: boolean;
@@ -41,6 +46,7 @@ export interface ResolvedEdgeAuthConfig {
   requireEmailVerification: boolean;
   sessionCookieCacheSeconds: number;
   auditLogRetentionDays: number;
+  organizationsEnabled: boolean;
   hostedUiEnabled: boolean;
   publicLlmsTxt: boolean;
   brandName: string;
@@ -60,6 +66,9 @@ export interface ResolvedEdgeAuthConfig {
   emailFrom?: string;
   emailReplyTo?: string;
   emailSecurityAlerts: boolean;
+  emailWebhookUrl?: string;
+  emailWebhookSecret?: string;
+  emailWebhookAllowPrivate: boolean;
   hasRealEmailTransport: boolean;
 }
 
@@ -203,22 +212,27 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
       name: def.name,
       kind: "builtin" as const,
     })),
-    ...customOAuthProviders.map((c) => ({
-      id: c.providerId,
-      name: c.name,
-      kind: "custom" as const,
-    })),
+    ...customOAuthProviders
+      .filter((c) => !c.hideFromLoginButtons)
+      .map((c) => ({
+        id: c.providerId,
+        name: c.name,
+        kind: "custom" as const,
+      })),
   ];
 
   const emailFrom = env.EMAIL_FROM?.trim() || undefined;
   const emailReplyTo = env.EMAIL_REPLY_TO?.trim() || undefined;
+  const emailWebhookUrl = env.EMAIL_WEBHOOK_URL?.trim() || undefined;
+  const emailWebhookSecret = env.EMAIL_WEBHOOK_SECRET?.trim() || undefined;
+  const emailWebhookAllowPrivate = parseBool(env.EMAIL_WEBHOOK_ALLOW_PRIVATE, false);
   const hasRealEmailTransport = Boolean(
-    emailFrom && (env.EMAIL || env.RESEND_API_KEY?.trim()),
+    emailFrom && (env.EMAIL || env.RESEND_API_KEY?.trim() || emailWebhookUrl),
   );
   const emailSecurityAlerts = parseBool(env.EMAIL_SECURITY_ALERTS, false);
 
   // Auto-require email verification only when a real email transport is configured
-  // (avoids day-1 lockout if user hasn't configured Resend/CF Email yet).
+  // (avoids day-1 lockout if user hasn't configured Resend/CF Email/Webhook yet).
   const requireEmailVerification = parseBool(
     env.REQUIRE_EMAIL_VERIFICATION,
     hasRealEmailTransport,
@@ -265,6 +279,9 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     baseUrl: parsedBase.origin,
     isProduction,
     isDevModeFlag: env.EDGE_AUTH_DEV_MODE?.trim().toLowerCase() === "true",
+    autoMigrate: parseBool(env.AUTO_MIGRATE, false),
+    trustedProxyIpHeader: parseTrustedProxyIpHeader(env.TRUSTED_PROXY_IP_HEADER),
+    trustedProxyHops: parseBoundedInt(env.TRUSTED_PROXY_HOPS, 1, 1, 10),
     trustedOriginPatterns: parseTrustedOrigins(env.TRUSTED_ORIGINS),
     cookieDomain,
     cookieDomainIgnoredPsl,
@@ -276,6 +293,7 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     requireEmailVerification,
     sessionCookieCacheSeconds: parseBoundedInt(env.SESSION_COOKIE_CACHE_SECONDS, 0, 0, 3600),
     auditLogRetentionDays: parseBoundedInt(env.AUDIT_LOG_RETENTION_DAYS, 90, 1, 3650),
+    organizationsEnabled: parseBool(env.ORGANIZATIONS_ENABLED, false),
     hostedUiEnabled: parseBool(env.HOSTED_UI_ENABLED, true),
     publicLlmsTxt: parseBool(env.PUBLIC_LLMS_TXT, true),
     brandName: env.BRAND_NAME?.trim() || "edge-auth",
@@ -295,6 +313,9 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     emailFrom,
     emailReplyTo,
     emailSecurityAlerts,
+    emailWebhookUrl,
+    emailWebhookSecret,
+    emailWebhookAllowPrivate,
     hasRealEmailTransport,
   };
 }

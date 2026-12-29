@@ -61,21 +61,22 @@ This endpoint is triple-gated and returns `404` on any deployed Worker.
 
 - **16 built-in OAuth providers** auto-enable when `<PREFIX>_CLIENT_ID` and `<PREFIX>_CLIENT_SECRET` are set: `google`, `github`, `apple`, `microsoft`, `discord`, `linkedin`, `twitter`, `slack`, `gitlab`, `linear`, `notion`, `figma`, `facebook`, `spotify`, `twitch`, `cloudflare`.
 - **Callback URL for every provider (built-in and custom):** `https://<BETTER_AUTH_URL>/api/auth/callback/<providerId>`.
-- **Any Custom OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Cognito): set `CUSTOM_OAUTH_PROVIDERS` JSON array (`[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://.../.well-known/openid-configuration","clientId":"...","clientSecret":"..."}]`).
+- **Any Custom OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Cognito): set `CUSTOM_OAUTH_PROVIDERS` JSON array (`[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://.../.well-known/openid-configuration","clientId":"...","clientSecret":"...","domains":["acme.com"],"hideFromLoginButtons":false}]`).
+- **Enterprise SSO Domain Discovery:** `POST /api/edge-auth/sso/discover` with `{"email":"alice@acme.com"}` resolves domain-mapped OIDC providers automatically.
+- **Multi-Tenant Organizations:** set `ORGANIZATIONS_ENABLED="true"` to enable teams, roles, org invite emails, and `activeOrganizationId` on sessions/RPC.
 - **Deterministic CLI:** run `pnpm setup:provider --list --json --base-url <url>` to inspect all callback URLs and secret names, or `pnpm setup:provider --provider <id> --target local|prod --client-id ... --client-secret ...`.
 
-## 6. Optional Cloudflare Email Service (User Management)
+## 6. Email Transports & Self-Hosted `workerd` (Docker / Kubernetes)
 
-To enable zero-API-key transactional & user-management emails (invites, verification, password resets, email changes, and optional security alerts):
-1. Onboard the sending domain in Cloudflare Dashboard → Compute → Email Service → Email Sending.
-2. Add `"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["noreply@yourdomain.com"] }]` in `wrangler.jsonc`.
-3. Set `EMAIL_FROM="Brand <noreply@yourdomain.com>"` (and optionally `EMAIL_REPLY_TO` / `EMAIL_SECURITY_ALERTS="true"`).
-4. Verify delivery via `POST /api/edge-auth/admin/test-email` or `/admin` → **Doctor Diagnostics**.
+- **Cloudflare Email Service (`send_email`):** Onboard domain in Dashboard → Compute → Email Service, add `"send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["noreply@yourdomain.com"] }]` in `wrangler.jsonc`, and set `EMAIL_FROM`.
+- **Resend / Signed Email Webhook:** Set `RESEND_API_KEY` or `EMAIL_WEBHOOK_URL` (+ `EMAIL_WEBHOOK_SECRET`) + `EMAIL_FROM` (works on both Cloudflare Workers and self-hosted `workerd`).
+- **Self-Hosting on Your Own Infrastructure:** Run `pnpm build && pnpm build:workerd` or `docker compose up --build` (see `docs/self-hosting-workerd.md`). Uses `AUTO_MIGRATE="true"` and opt-in `TRUSTED_PROXY_IP_HEADER` behind Caddy/Nginx/K8s Ingress.
 
 ## 7. Security & Cost Guardrails (Never Violate)
 
 - **Never** set `COOKIE_DOMAIN=.workers.dev` or `.pages.dev` (browsers reject PSL cookies—use `proxyAuth()` or a custom domain).
 - **Never** leave `BETTER_AUTH_URL` unset in production (prevents Host-header poisoning).
-- **Never** trust `x-forwarded-for` on Cloudflare Workers—always use `cf-connecting-ip`.
+- **Never** set `TRUSTED_PROXY_IP_HEADER` on Cloudflare Workers—use `cf-connecting-ip` on Cloudflare and set `TRUSTED_PROXY_IP_HEADER` strictly behind your own reverse proxy on self-hosted `workerd`.
 - **Never** add Workers KV for Better Auth 1.7 `secondaryStorage` (breaks atomic ops and revocation). Keep the default D1-only architecture (**\$0 Free Tier / \$5 Paid flat**).
+- Switching `PASSWORD_HASHER` between `pbkdf2` and `scrypt` verifies both hash formats automatically (zero user lockouts).
 - Verify outbound lifecycle webhooks with `verifyWebhookSignature()` from `@edge-auth/client` (enforces constant-time HMAC-SHA256 + 5-minute replay window).

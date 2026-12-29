@@ -91,10 +91,10 @@ flowchart TB
 ## Feature Highlights
 
 ### For Humans (Developers & End-Users)
-- **One-Click Deploy to Cloudflare:** Root `wrangler.jsonc` automatically provisions D1, builds the workspace, applies SQL migrations, and deploys in one click.
-- **Complete Auth Flows Out of the Box:** Email + Password, Password Reset, Email Verification, Magic Links, 6-Digit Email OTP, Passkeys (WebAuthn), Social OAuth (Google, GitHub, Apple, Microsoft, Discord), Anonymous → Upgraded Guest accounts, and Domain-Restricted / Invite-Only signups.
-- **Zero-Rebuild Runtime Branding & Toggles:** Flip OAuth secrets, `BRAND_NAME`, `BRAND_LOGO_URL`, `BRAND_ACCENT_COLOR`, `PASSWORD_LOGIN=false`, or `HOSTED_UI_ENABLED=false` (headless mode) via Cloudflare env vars—UI updates automatically with zero rebuilds.
-- **Hosted Login UI & Admin Dashboard (0ms Worker CPU):** Served from Cloudflare Workers Static Assets with native `color-scheme` light/dark theming, accessible autofill forms, user search/ban/instant-revoke, **Doctor Diagnostics**, **Audit Logs**, self-service **Agent API Keys**, and a live **"Connect Your App"** code generator.
+- **One-Click Deploy to Cloudflare OR Self-Host via `workerd`:** Deploy globally to Cloudflare Workers + D1 in one click, **or** self-host the exact same codebase on your own Docker / Kubernetes / VPC infrastructure using Cloudflare's open-source `workerd` runtime ([`docs/self-hosting-workerd.md`](./docs/self-hosting-workerd.md)).
+- **Complete Auth Flows Out of the Box:** Email + Password (with zero-downtime `pbkdf2` ↔ `scrypt` migration), Password Reset, Email Verification, Magic Links, 6-Digit Email OTP, Passkeys (WebAuthn), **16 Zero-Code OAuth Providers**, **Unlimited Custom OIDC SSO** with email-domain auto-discovery, opt-in **Multi-Tenant Organizations & RBAC**, Anonymous → Upgraded Guest accounts, and Domain-Restricted / Invite-Only signups.
+- **Zero-Rebuild Runtime Branding & Toggles:** Flip OAuth secrets, `ORGANIZATIONS_ENABLED`, `BRAND_NAME`, `BRAND_LOGO_URL`, `BRAND_ACCENT_COLOR`, `PASSWORD_LOGIN=false`, or `HOSTED_UI_ENABLED=false` (headless mode) via Cloudflare env vars—UI updates automatically with zero rebuilds.
+- **Hosted Login UI & Admin Dashboard (0ms Worker CPU):** Served from Cloudflare Workers Static Assets with native `color-scheme` light/dark theming, accessible autofill forms, user search/ban/instant-revoke, **Providers & Setup**, **Doctor Diagnostics**, **Audit Logs**, self-service **Agent API Keys**, and a live **"Connect Your App"** code generator.
 - **Zero-Account Local Dev Inbox (`/__dev/emails`):** Inspect verification links, magic links, and 6-digit OTPs right in your browser during `pnpm dev`.
 
 ### For Coding Agents (Antigravity, Claude Code, Cursor, Codex)
@@ -268,18 +268,20 @@ const valid = await verifyWebhookSignature({
 | `TRUSTED_ORIGINS` | Recommended | `BETTER_AUTH_URL` | Comma-separated origins; supports strict single-label wildcards (`https://*.pages.dev`) |
 | `COOKIE_DOMAIN` | Optional | Host-only | Parent domain for subdomain SSO (e.g. `.myapp.com`; ignored on PSL domains) |
 | `ADMIN_EMAILS` | Recommended | — | Comma-separated emails promoted to `admin` **strictly after `emailVerified === true`** |
-| `PASSWORD_HASHER` | Optional | `pbkdf2` | `pbkdf2` (Free Tier <2ms Web Crypto) or `scrypt` (Paid tier) |
+| `PASSWORD_HASHER` | Optional | `pbkdf2` | `pbkdf2` (Free Tier <2ms Web Crypto) or `scrypt` (Paid tier); verifies both formats seamlessly during migration |
 | `SESSION_COOKIE_CACHE_SECONDS` | Optional | `0` | Opt-in signed cookie cache (`60`–`300`) to cut D1 reads ~90%; `0` = instant D1 revocation |
 | `REQUIRE_EMAIL_VERIFICATION` | Optional | Auto | Auto-enabled when a real email transport is configured (prevents day-1 lockout) |
 | `PASSWORD_LOGIN` / `ALLOW_SIGNUP` | Optional | `true` / `true` | Set `PASSWORD_LOGIN=false` for passwordless; `ALLOW_SIGNUP=false` for invite-only |
+| `ORGANIZATIONS_ENABLED` | Optional | `false` | Enables Better Auth multi-tenant Organizations (teams, roles, org invite emails, `activeOrganizationId`) |
 | `ALLOWED_EMAIL_DOMAINS` | Optional | Any | Restrict signups to specific domains (e.g. `company.com,subsidiary.io`) |
 | `HOSTED_UI_ENABLED` / `PUBLIC_LLMS_TXT` | Optional | `true` / `true` | Set `HOSTED_UI_ENABLED=false` (and omit `"assets"` in `wrangler.jsonc`) for strict headless API-only mode |
 | `BRAND_NAME` / `BRAND_LOGO_URL` / `BRAND_ACCENT_COLOR` | Optional | `edge-auth` / `#f6821f` | Runtime branding for `/auth/*`, `/admin`, and transactional emails |
 | `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET` + `TURNSTILE_HOSTNAMES` | Optional | Disabled | Auto-enables Turnstile widget + strict action & hostname Siteverify |
 | `<PROVIDER>_CLIENT_ID` + `<PROVIDER>_CLIENT_SECRET` | Optional | Disabled | Auto-enables any of **16 built-in providers** (`GOOGLE`, `GITHUB`, `APPLE`, `MICROSOFT`, `DISCORD`, `LINKEDIN`, `TWITTER`, `SLACK`, `GITLAB`, `LINEAR`, `NOTION`, `FIGMA`, `FACEBOOK`, `SPOTIFY`, `TWITCH`, `CLOUDFLARE`). Run `pnpm setup:provider` or see [`docs/providers.md`](docs/providers.md) |
-| `CUSTOM_OAUTH_PROVIDERS` *(secret)* | Optional | Disabled | Zero-code JSON array for **any OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Authentik, Cognito) via Better Auth `genericOAuth` |
-| `EMAIL_FROM` + (`EMAIL` binding or `RESEND_API_KEY`) | Optional | Dev Inbox in dev | Auto-picks Cloudflare Email Service binding → Resend HTTP → triple-gated Dev Inbox |
+| `CUSTOM_OAUTH_PROVIDERS` *(secret)* | Optional | Disabled | Zero-code JSON array for **any OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Cognito) with optional `domains` SSO auto-discovery and `hideFromLoginButtons` |
+| `EMAIL_FROM` + (`EMAIL`, `RESEND_API_KEY`, or `EMAIL_WEBHOOK_URL`) | Optional | Dev Inbox in dev | Auto-picks Cloudflare Email Service → Resend HTTP → Signed Email Webhook → triple-gated Dev Inbox |
 | `EMAIL_REPLY_TO` / `EMAIL_SECURITY_ALERTS` | Optional | Unset / `false` | Optional Reply-To header and opt-in welcome / password-change / role / ban alert emails |
+| `AUTO_MIGRATE` / `TRUSTED_PROXY_IP_HEADER` | Optional | `false` / `cf-connecting-ip` | For self-hosted `workerd` containers/K8s behind Caddy/Nginx — see [`docs/self-hosting-workerd.md`](docs/self-hosting-workerd.md) |
 | `WEBHOOK_URL` + `WEBHOOK_SECRET` | Optional | Disabled | Sends HMAC-SHA256 signed lifecycle webhooks via `ctx.waitUntil()` |
 | `AUDIT_LOG_RETENTION_DAYS` | Optional | `90` | Daily cron trigger prunes expired sessions, verifications, rate limits, and old audit logs |
 

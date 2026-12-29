@@ -1,5 +1,18 @@
 import { betterAuth } from "better-auth";
-import { admin, anonymous, bearer, emailOTP, genericOAuth, jwt, magicLink } from "better-auth/plugins";
+import {
+  hashPassword as hashScryptPassword,
+  verifyPassword as verifyScryptPassword,
+} from "better-auth/crypto";
+import {
+  admin,
+  anonymous,
+  bearer,
+  emailOTP,
+  genericOAuth,
+  jwt,
+  magicLink,
+  organization,
+} from "better-auth/plugins";
 import { apiKey } from "@better-auth/api-key";
 import { passkey } from "@better-auth/passkey";
 import {
@@ -7,6 +20,8 @@ import {
   createPbkdf2PasswordHasher,
   dispatchLifecycleEvent,
   getClientIp,
+  parseTrustedProxyIpHeader,
+  PBKDF2_PREFIX,
   renderAuthEmail,
   resolveTrustedOriginsForRequest,
   type DevEmailRecord,
@@ -26,7 +41,11 @@ export async function recordAuditLog(
 ): Promise<void> {
   const cf = (entry.request as (Request & { cf?: { country?: string; colo?: string } }) | undefined)
     ?.cf;
-  const ip = entry.request ? getClientIp(entry.request) : null;
+  const trustedProxyIpHeader = parseTrustedProxyIpHeader(env.TRUSTED_PROXY_IP_HEADER);
+  const trustedProxyHops = Number.parseInt(env.TRUSTED_PROXY_HOPS ?? "1", 10) || 1;
+  const ip = entry.request
+    ? getClientIp(entry.request, { trustedProxyIpHeader, trustedProxyHops })
+    : null;
   const country = typeof cf?.country === "string" ? cf.country : null;
   const colo = typeof cf?.colo === "string" ? cf.colo : null;
   const now = new Date().toISOString();
@@ -98,6 +117,9 @@ export function createWorkerEmailSender(
     replyTo: config.emailReplyTo,
     cloudflareEmailBinding: env.EMAIL,
     resendApiKey: env.RESEND_API_KEY?.trim() || undefined,
+    webhookUrl: config.emailWebhookUrl,
+    webhookSecret: config.emailWebhookSecret,
+    webhookAllowPrivate: config.emailWebhookAllowPrivate,
     devInboxWriter: devInboxAllowed ? (record) => writeDevEmailToD1(env, record) : undefined,
     onDeliveryFailure: async (info) => {
       await recordAuditLog(env, {
@@ -127,8 +149,25 @@ export function createAuth(
   const devInboxAllowed = isTripleGatedDevAllowed(env, request);
   const emailSender = createWorkerEmailSender(env, config, request);
 
+  // Bidirectional hybrid password hasher:
+  // - `pbkdf2` (Free Tier <2ms Web Crypto) hashes with PBKDF2 and verifies both PBKDF2 & scrypt
+  // - `scrypt` (Paid Tier) hashes with scrypt and verifies both scrypt & existing PBKDF2 hashes
+  // Guarantees zero user lockouts when upgrading or switching PASSWORD_HASHER.
+  const pbkdf2Hasher = createPbkdf2PasswordHasher({
+    legacyVerify: verifyScryptPassword,
+  });
   const passwordHasher =
-    config.passwordHasher === "pbkdf2" ? createPbkdf2PasswordHasher() : undefined;
+    config.passwordHasher === "pbkdf2"
+      ? pbkdf2Hasher
+      : {
+          hash: hashScryptPassword,
+          verify: async ({ hash, password }: { hash: string; password: string }) => {
+            if (hash.startsWith(`${PBKDF2_PREFIX}:`)) {
+              return pbkdf2Hasher.verify({ hash, password });
+            }
+            return verifyScryptPassword({ hash, password });
+          },
+        };
 
   const schedule = (promise: Promise<unknown>): void => {
     if (ctx) {
@@ -341,7 +380,7 @@ export function createAuth(
           }
         : {}),
       ipAddress: {
-        ipAddressHeaders: ["cf-connecting-ip"],
+        ipAddressHeaders: [config.trustedProxyIpHeader ?? "cf-connecting-ip"],
       },
       ...(ctx
         ? {
@@ -506,6 +545,31 @@ export function createAuth(
         rpName: config.passkeyRpName,
         origin: config.baseUrl,
       }),
+      ...(config.organizationsEnabled
+        ? [
+            organization({
+              async sendInvitationEmail(data) {
+                const inviteUrl = `${config.baseUrl}/auth/sign-in?invitation=${encodeURIComponent(data.id)}`;
+                const rendered = renderAuthEmail({
+                  brandName: config.brandName,
+                  brandAccentColor: config.brandAccentColor,
+                  heading: `You're invited to join ${data.organization.name}`,
+                  body: `${data.inviter.user.name || data.inviter.user.email} invited you to join ${data.organization.name} on ${config.brandName} as ${data.role}.`,
+                  ctaLabel: "Accept Invitation",
+                  ctaUrl: inviteUrl,
+                });
+                schedule(
+                  emailSender.send({
+                    to: data.email,
+                    subject: `Invitation to join ${data.organization.name} on ${config.brandName}`,
+                    ...rendered,
+                    meta: { kind: "org-invite", url: inviteUrl },
+                  }),
+                );
+              },
+            }),
+          ]
+        : []),
       ...(config.customOAuthProviders.length > 0
         ? [
             genericOAuth({

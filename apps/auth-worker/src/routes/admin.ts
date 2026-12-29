@@ -109,11 +109,20 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
         name: "6-Digit Email OTP & Magic Link",
         enabled: config.hasRealEmailTransport || devInboxAllowed,
         note: config.hasRealEmailTransport
-          ? `Active via ${c.env.EMAIL ? "Cloudflare Email Service" : "Resend"}`
+          ? `Active via ${c.env.EMAIL ? "Cloudflare Email Service" : c.env.RESEND_API_KEY?.trim() ? "Resend" : "Signed Email Webhook"}`
           : devInboxAllowed
             ? "Active in local Dev Inbox"
-            : "Configure Cloudflare Email Service (EMAIL binding) or RESEND_API_KEY + EMAIL_FROM",
-        envVars: ["EMAIL_FROM", "EMAIL_REPLY_TO", "RESEND_API_KEY"],
+            : "Configure Cloudflare Email Service, RESEND_API_KEY, or EMAIL_WEBHOOK_URL + EMAIL_FROM",
+        envVars: ["EMAIL_FROM", "EMAIL_REPLY_TO", "RESEND_API_KEY", "EMAIL_WEBHOOK_URL"],
+      },
+      {
+        id: "organizations",
+        name: "Organizations (Multi-Tenant RBAC)",
+        enabled: config.organizationsEnabled,
+        note: config.organizationsEnabled
+          ? "Active · Teams, member roles, and org invite emails enabled"
+          : "Optional B2B teams & invitations (set ORGANIZATIONS_ENABLED=true)",
+        envVars: ["ORGANIZATIONS_ENABLED"],
       },
       {
         id: "turnstile",
@@ -151,9 +160,15 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
       callbackUrl: `${config.baseUrl}/api/auth/callback/${entry.providerId}`,
       consoleUrl: null,
       envVars: ["CUSTOM_OAUTH_PROVIDERS"],
-      setupNote: entry.discoveryUrl
-        ? `OIDC Discovery: ${entry.discoveryUrl}`
-        : `Custom OAuth 2.0 (PKCE ${entry.pkce ? "on" : "off"})`,
+      setupNote: [
+        entry.discoveryUrl
+          ? `OIDC Discovery: ${entry.discoveryUrl}`
+          : `Custom OAuth 2.0 (PKCE ${entry.pkce ? "on" : "off"})`,
+        entry.domains?.length ? `SSO domains: ${entry.domains.join(", ")}` : null,
+        entry.hideFromLoginButtons ? "Hidden button (domain discovery only)" : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
     }));
 
     return c.json({
@@ -165,7 +180,7 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
 
   /**
    * Sends a diagnostic test email via the active transport (Cloudflare Email Service,
-   * Resend, or local Dev Inbox) and returns structured remediation hints on failure.
+   * Resend, Signed Email Webhook, or local Dev Inbox) and returns structured remediation hints.
    */
   app.post("/test-email", async (c) => {
     const config = resolveConfig(c.env, c.req.raw);
@@ -185,7 +200,7 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
           code: "E_TRANSPORT_UNCONFIGURED",
           error: "No email transport is configured.",
           remediation:
-            'Add "send_email": [{ "name": "EMAIL" }] in wrangler.jsonc + EMAIL_FROM (Cloudflare Email Service), or set RESEND_API_KEY + EMAIL_FROM.',
+            'Add "send_email": [{ "name": "EMAIL" }] + EMAIL_FROM, or set RESEND_API_KEY / EMAIL_WEBHOOK_URL + EMAIL_FROM.',
         },
         400,
       );

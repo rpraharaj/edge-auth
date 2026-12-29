@@ -8,7 +8,9 @@ import {
 } from "@edge-auth/cloudflare";
 import { createAuth } from "./auth.js";
 import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
+import { ensureAutoMigrated } from "./db/auto-migrate.js";
 import type { EdgeAuthEnv } from "./env.js";
+import { discoverSsoProviderByEmail } from "./providers.js";
 import { createAdminRoutes } from "./routes/admin.js";
 import { createApiKeyRoutes } from "./routes/api-keys.js";
 import { createDevInboxRoutes } from "./routes/dev-inbox.js";
@@ -29,8 +31,9 @@ const TURNSTILE_ACTION_BY_PATH: Record<string, string> = {
 
 const app = new Hono<{ Bindings: EdgeAuthEnv }>();
 
-// Baseline hardening headers (including strict CSP + HSTS on HTTPS) on all Worker responses
+// Baseline hardening headers + opt-in self-hosted workerd D1 auto-migration
 app.use("*", async (c, next) => {
+  await ensureAutoMigrated(c.env);
   await next();
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
@@ -97,8 +100,12 @@ app.get("/api/edge-auth/config", (c) => {
       hostedUiEnabled: config.hostedUiEnabled,
       passwordLogin: config.passwordLogin,
       allowSignup: config.allowSignup,
+      organizationsEnabled: config.organizationsEnabled,
       socialProviders: config.oauthProviders.map((p) => p.id),
       oauthProviders: config.oauthProviders,
+      ssoDiscoveryEnabled: config.customOAuthProviders.some(
+        (p) => (p.domains?.length ?? 0) > 0,
+      ),
       passkeys: true,
       magicLink: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
       emailOtp: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
@@ -108,6 +115,37 @@ app.get("/api/edge-auth/config", (c) => {
     200,
     { "Cache-Control": "public, max-age=60" },
   );
+});
+
+// Rate-limited enterprise SSO email-domain auto-discovery
+app.post("/api/edge-auth/sso/discover", async (c) => {
+  const config = resolveConfig(c.env, c.req.raw);
+  const ip = getClientIp(c.req.raw, {
+    isDev: !config.isProduction,
+    trustedProxyIpHeader: config.trustedProxyIpHeader,
+    trustedProxyHops: config.trustedProxyHops,
+  });
+  const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `sso-discover:${ip}`);
+  if (!rl.allowed) {
+    return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, { "Retry-After": "60" });
+  }
+
+  const bounded = await readBoundedText(c.req.raw, 4096);
+  if (!bounded.ok) {
+    return c.json({ error: "EDGE_AUTH_PAYLOAD_TOO_LARGE" }, 413);
+  }
+
+  let email = "";
+  try {
+    const parsed = JSON.parse(bounded.text) as { email?: unknown };
+    if (typeof parsed.email === "string") email = parsed.email;
+  } catch {
+    return c.json({ provider: null });
+  }
+
+  return c.json({
+    provider: discoverSsoProviderByEmail(email, config.customOAuthProviders),
+  });
 });
 
 // Standard OIDC / JWKS discovery alias at root `/.well-known/jwks.json`
@@ -168,7 +206,11 @@ app.all("/api/auth/*", async (c) => {
     rawBodyText = bounded.text;
 
     // Layer-1 zero-D1-write flood shield via Workers Rate Limiting binding
-    const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
+    const ip = getClientIp(c.req.raw, {
+      isDev: !config.isProduction,
+      trustedProxyIpHeader: config.trustedProxyIpHeader,
+      trustedProxyHops: config.trustedProxyHops,
+    });
     const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `auth:${ip}:${normalizedPath}`);
     if (!rl.allowed) {
       return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, {
@@ -246,6 +288,7 @@ app.onError((err, c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: EdgeAuthEnv, ctx: ExecutionContext) {
+    await ensureAutoMigrated(env);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const rateLimitCutoffMs = nowMs - 24 * 60 * 60 * 1000;
