@@ -24,6 +24,7 @@ export interface EdgeAuthEnv {
   // Admin & Access Policies
   ADMIN_EMAILS?: string;
   ALLOW_SIGNUP?: string;
+  ANONYMOUS_LOGIN?: string;
   ALLOWED_EMAIL_DOMAINS?: string;
   PASSWORD_LOGIN?: string;
   PASSWORD_HASHER?: string;

@@ -11,6 +11,7 @@ export interface PublicAuthConfig {
   hostedUiEnabled: boolean;
   passwordLogin: boolean;
   allowSignup: boolean;
+  anonymousLogin?: boolean;
   organizationsEnabled?: boolean;
   ssoDiscoveryEnabled?: boolean;
   socialProviders: string[];

@@ -26,8 +26,14 @@ import {
   resolveTrustedOriginsForRequest,
   type DevEmailRecord,
 } from "@edge-auth/cloudflare";
-import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
+import {
+  GUEST_EMAIL_DOMAIN,
+  isGuestEmail,
+  isTripleGatedDevAllowed,
+  resolveConfig,
+} from "./config.js";
 import type { EdgeAuthEnv } from "./env.js";
+import { createCustomProviderProfileMapper } from "./providers.js";
 
 export async function recordAuditLog(
   env: EdgeAuthEnv,
@@ -169,6 +175,14 @@ export function createAuth(
           },
         };
 
+  // Exact trusted origins for this request (also used as the WebAuthn expected origins so
+  // passkeys work from first-party consumer origins mounted via `proxyAuth()`).
+  const trustedOrigins = resolveTrustedOriginsForRequest(
+    request,
+    config.trustedOriginPatterns,
+    config.baseUrl,
+  );
+
   const schedule = (promise: Promise<unknown>): void => {
     if (ctx) {
       ctx.waitUntil(promise.catch(() => {}));
@@ -215,11 +229,7 @@ export function createAuth(
           },
         }
       : {}),
-    trustedOrigins: resolveTrustedOriginsForRequest(
-      request,
-      config.trustedOriginPatterns,
-      config.baseUrl,
-    ),
+    trustedOrigins,
     user: {
       changeEmail: {
         enabled: true,
@@ -366,7 +376,8 @@ export function createAuth(
         "/sign-up/email": { window: 60, max: 5 },
         "/request-password-reset": { window: 60, max: 5 },
         "/email-otp/send-verification-otp": { window: 60, max: 5 },
-        "/magic-link/send": { window: 60, max: 5 },
+        "/sign-in/magic-link": { window: 60, max: 5 },
+        "/sign-in/anonymous": { window: 60, max: 5 },
       },
     },
     advanced: {
@@ -397,7 +408,15 @@ export function createAuth(
             if (!config.allowSignup && !config.adminEmails.has(user.email.toLowerCase())) {
               throw new Error("Sign-ups are currently disabled.");
             }
-            if (config.allowedEmailDomains.size > 0 && !user.email.endsWith("@anonymous.local")) {
+            // The reserved guest domain belongs exclusively to anonymous-plugin users, so it can
+            // never be used to slip a real account past ALLOWED_EMAIL_DOMAINS.
+            const isAnonymousGuest =
+              (user as { isAnonymous?: boolean | null }).isAnonymous === true &&
+              isGuestEmail(user.email);
+            if (!isAnonymousGuest && isGuestEmail(user.email)) {
+              throw new Error("Email domain is not allowed to register.");
+            }
+            if (config.allowedEmailDomains.size > 0 && !isAnonymousGuest) {
               const domain = user.email.split("@")[1]?.toLowerCase() ?? "";
               if (!config.allowedEmailDomains.has(domain)) {
                 throw new Error("Email domain is not allowed to register.");
@@ -432,11 +451,10 @@ export function createAuth(
         },
         update: {
           before: async (user) => {
-            if (
-              typeof user.email === "string" &&
-              config.allowedEmailDomains.size > 0 &&
-              !user.email.endsWith("@anonymous.local")
-            ) {
+            if (typeof user.email === "string" && isGuestEmail(user.email)) {
+              throw new Error("Email domain is not allowed.");
+            }
+            if (typeof user.email === "string" && config.allowedEmailDomains.size > 0) {
               const domain = user.email.split("@")[1]?.toLowerCase() ?? "";
               if (!config.allowedEmailDomains.has(domain)) {
                 throw new Error("Email domain is not allowed.");
@@ -486,7 +504,7 @@ export function createAuth(
     },
     plugins: [
       admin(),
-      anonymous(),
+      ...(config.anonymousLogin ? [anonymous({ emailDomainName: GUEST_EMAIL_DOMAIN })] : []),
       bearer(),
       magicLink({
         async sendMagicLink({ email, url }) {
@@ -543,7 +561,7 @@ export function createAuth(
       passkey({
         rpID: config.passkeyRpId,
         rpName: config.passkeyRpName,
-        origin: config.baseUrl,
+        origin: trustedOrigins,
       }),
       ...(config.organizationsEnabled
         ? [
@@ -573,7 +591,11 @@ export function createAuth(
       ...(config.customOAuthProviders.length > 0
         ? [
             genericOAuth({
-              config: config.customOAuthProviders,
+              config: config.customOAuthProviders.map((provider) => ({
+                ...provider,
+                // IdPs are authoritative only for their declared `domains` (or explicit opt-in)
+                mapProfileToUser: createCustomProviderProfileMapper(provider),
+              })),
             }),
           ]
         : []),

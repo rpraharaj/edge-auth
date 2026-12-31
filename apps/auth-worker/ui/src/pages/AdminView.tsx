@@ -2,17 +2,22 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Ban,
+  Bot,
   CheckCircle2,
   Code2,
-  KeyRound,
+  Inbox,
   Layers,
+  LogOut,
   Mail,
   RefreshCw,
+  ScrollText,
   Search,
   Send,
   Shield,
   ShieldAlert,
+  User,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -24,6 +29,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { ConnectAppPanel } from "../components/ConnectAppPanel.js";
 import { InviteUserDialog } from "../components/InviteUserDialog.js";
 import { type ProvidersCatalog, ProvidersPanel } from "../components/ProvidersPanel.js";
+import { type RowActionItem, RowActions } from "../components/RowActions.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
 import type { PublicAuthConfig } from "../lib/api.js";
 
@@ -102,6 +108,12 @@ function formatShortTime(iso: string): string {
   });
 }
 
+function formatShortDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
 const NAV_ITEMS: Array<{
   id: AdminTab;
   label: string;
@@ -113,35 +125,35 @@ const NAV_ITEMS: Array<{
     id: "users",
     label: "Users",
     shortLabel: "Users",
-    description: "Search accounts, invite users, manage roles, revoke sessions, or enforce bans.",
+    description: "Invite people, manage roles and control access.",
     Icon: Users,
   },
   {
     id: "providers",
     label: "Providers & Setup",
     shortLabel: "Providers",
-    description: "Enable 16+ social logins or custom OIDC SSO with exact Callback URLs and CLI setup.",
+    description: "Sign-in methods, social logins and enterprise SSO.",
     Icon: Layers,
   },
   {
     id: "connect",
     label: "Connect Your App",
     shortLabel: "Connect",
-    description: "Drop-in snippets for Cloudflare Workers RPC, SPAs, external APIs, and AI agents.",
+    description: "Copy-paste setup for Workers, SPAs, APIs and agents.",
     Icon: Code2,
   },
   {
     id: "doctor",
     label: "Doctor Diagnostics",
     shortLabel: "Doctor",
-    description: "Live security, database, email transport, and Cloudflare binding checks.",
+    description: "Live checks for secrets, database, email and bindings.",
     Icon: Activity,
   },
   {
     id: "audit",
     label: "Audit Logs",
     shortLabel: "Audit",
-    description: "Recent security and authentication activity captured at the Cloudflare edge.",
+    description: "Recent sign-ups, admin actions and key changes.",
     Icon: Shield,
   },
 ];
@@ -442,32 +454,104 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
     };
   }, [pendingAction]);
 
+  const userActions = (u: AdminUser): RowActionItem[] => {
+    const isSelf = u.id === currentUserId;
+    const nextRole = u.role === "admin" ? "user" : "admin";
+    return [
+      ...(!u.emailVerified
+        ? [
+            {
+              id: "verify",
+              label: "Resend verification",
+              icon: <Send className="h-3.5 w-3.5" />,
+              onSelect: () => setPendingAction({ kind: "resend-verification", user: u }),
+            },
+          ]
+        : []),
+      {
+        id: "reset",
+        label: "Send password reset",
+        icon: <Mail className="h-3.5 w-3.5" />,
+        onSelect: () => setPendingAction({ kind: "send-reset", user: u }),
+      },
+      {
+        id: "role",
+        label: nextRole === "admin" ? "Make admin" : "Remove admin",
+        icon:
+          nextRole === "admin" ? (
+            <UserCheck className="h-3.5 w-3.5" />
+          ) : (
+            <UserMinus className="h-3.5 w-3.5" />
+          ),
+        disabled: isSelf && u.role === "admin",
+        title: isSelf && u.role === "admin" ? "You cannot remove your own admin role" : undefined,
+        onSelect: () => setPendingAction({ kind: "role", user: u, nextRole }),
+      },
+      {
+        id: "revoke",
+        label: "Sign out everywhere",
+        icon: <LogOut className="h-3.5 w-3.5" />,
+        onSelect: () => setPendingAction({ kind: "revoke", user: u }),
+      },
+      {
+        id: "ban",
+        label: u.banned ? "Unban user" : "Ban user",
+        icon: <Ban className="h-3.5 w-3.5" />,
+        tone: u.banned ? "default" : "danger",
+        separated: true,
+        disabled: isSelf,
+        title: isSelf ? "You cannot ban your own account" : undefined,
+        onSelect: () => setPendingAction({ kind: "ban", user: u }),
+      },
+    ];
+  };
+
+  const statusBadge = (u: AdminUser) =>
+    u.banned ? (
+      <span className="ea-badge ea-badge-danger">Banned</span>
+    ) : u.emailVerified ? (
+      <span className="ea-badge ea-badge-success">Verified</span>
+    ) : (
+      <span className="ea-badge ea-badge-warning">Unverified</span>
+    );
+
+  const roleBadge = (u: AdminUser) =>
+    u.role === "admin" ? (
+      <span className="ea-badge ea-badge-accent">
+        <Shield className="h-3 w-3" />
+        Admin
+      </span>
+    ) : (
+      <span className="ea-badge">User</span>
+    );
+
+  const docSummary = doctor
+    ? {
+        fails: doctor.checks.filter((c) => c.status === "fail").length,
+        warns: doctor.checks.filter((c) => c.status === "warn").length,
+      }
+    : null;
+
   return (
-    <div className="min-h-screen lg:flex">
+    <div className="min-h-[100dvh] lg:flex">
       {/* Desktop Left Navigation Rail */}
       <aside
-        className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:border-r"
+        className="hidden lg:sticky lg:top-0 lg:flex lg:h-[100dvh] lg:w-60 lg:shrink-0 lg:flex-col lg:border-r"
         style={{ background: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
       >
-        <div
-          className="flex items-center gap-3 border-b px-5 py-5"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
-          <div
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-            style={{ background: "var(--brand-accent)", color: "var(--brand-ink)" }}
-          >
-            <Shield className="h-4.5 w-4.5" />
-          </div>
-          <div className="min-w-0">
+        <div className="flex items-center gap-2.5 px-5 pt-5 pb-6">
+          <span className="ea-mark h-8 w-8">
+            <Shield className="h-4 w-4" strokeWidth={2.25} />
+          </span>
+          <div className="min-w-0 leading-tight">
             <div className="truncate text-sm font-semibold tracking-tight">{config.brandName}</div>
-            <div className="text-[11px]" style={{ color: "var(--text-tertiary)" }}>
-              Admin Console
+            <div className="text-xs" style={{ color: "var(--text-tertiary)" }}>
+              Admin
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3" aria-label="Admin sections">
+        <nav className="flex-1 space-y-0.5 px-3" aria-label="Admin sections">
           {NAV_ITEMS.map(({ id, label, Icon }) => {
             const active = tab === id;
             return (
@@ -475,7 +559,8 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className="flex min-h-[42px] w-full items-center justify-between gap-2.5 rounded-xl px-3 text-sm font-medium transition cursor-pointer"
+                aria-current={active ? "page" : undefined}
+                className="group relative flex min-h-9 w-full items-center justify-between gap-2.5 rounded-lg px-2.5 text-[13.5px] font-medium transition-colors cursor-pointer"
                 style={{
                   background: active ? "var(--bg-muted)" : "transparent",
                   color: active ? "var(--text-primary)" : "var(--text-secondary)",
@@ -484,12 +569,12 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                 <span className="flex items-center gap-2.5">
                   <Icon
                     className="h-4 w-4"
-                    style={{ color: active ? "var(--brand-accent)" : "var(--text-tertiary)" }}
+                    style={{ color: active ? "var(--brand-accent-text)" : "var(--text-tertiary)" }}
                   />
                   {label}
                 </span>
                 {id === "doctor" && warningCount > 0 && (
-                  <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                  <span className="ea-badge ea-badge-warning h-5 px-1.5 tabular-nums">
                     {warningCount}
                   </span>
                 )}
@@ -498,76 +583,61 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
           })}
         </nav>
 
-        <div
-          className="space-y-2 border-t p-3"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
+        <div className="space-y-0.5 border-t px-3 py-3" style={{ borderColor: "var(--border-subtle)" }}>
           {config.devInboxEnabled && (
-            <a
-              href="/__dev/emails"
-              className="ea-btn-secondary min-h-[38px] w-full justify-start px-3 font-mono text-xs"
-            >
-              Dev Email Inbox
+            <a href="/__dev/emails" className="ea-btn-ghost min-h-9 w-full justify-start px-2.5 text-[13px]">
+              <Inbox className="h-4 w-4" />
+              Dev inbox
             </a>
           )}
           <button
             type="button"
             onClick={onBackToAuth}
-            className="ea-btn-secondary min-h-[38px] w-full justify-start px-3 text-xs"
+            className="ea-btn-ghost min-h-9 w-full justify-start px-2.5 text-[13px]"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            Account View
+            <ArrowLeft className="h-4 w-4" />
+            Back to account
           </button>
         </div>
       </aside>
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile & Tablet Sticky Header + Horizontal Pill Nav */}
+        {/* Mobile & Tablet Sticky Header + Horizontal Nav */}
         <header
-          className="sticky top-0 z-20 border-b backdrop-blur-md lg:hidden"
+          className="sticky top-0 z-20 border-b backdrop-blur-xl lg:hidden"
           style={{
-            background: "color-mix(in srgb, var(--bg-surface) 90%, transparent)",
+            background: "color-mix(in srgb, var(--bg-surface) 86%, transparent)",
             borderColor: "var(--border-subtle)",
           }}
         >
           <div className="flex items-center justify-between gap-3 px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <div
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-                style={{ background: "var(--brand-accent)", color: "var(--brand-ink)" }}
-              >
-                <Shield className="h-4 w-4" />
-              </div>
-              <span className="truncate text-sm font-semibold tracking-tight">
-                {config.brandName} Admin
+              <span className="ea-mark h-7 w-7">
+                <Shield className="h-3.5 w-3.5" strokeWidth={2.25} />
               </span>
+              <span className="truncate text-sm font-semibold tracking-tight">{config.brandName}</span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-0.5">
               {config.devInboxEnabled && (
-                <a
-                  href="/__dev/emails"
-                  className="ea-btn-secondary h-10 !min-h-0 px-2.5 font-mono text-xs"
-                >
-                  Inbox
+                <a href="/__dev/emails" className="ea-icon-btn" aria-label="Dev inbox" title="Dev inbox">
+                  <Inbox className="h-4 w-4" />
                 </a>
               )}
               <button
                 type="button"
                 onClick={onBackToAuth}
-                className="ea-btn-secondary h-10 !min-h-0 px-2.5 text-xs"
+                className="ea-icon-btn"
+                aria-label="Back to account"
+                title="Back to account"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Account
+                <ArrowLeft className="h-4 w-4" />
               </button>
               <ThemeToggle />
             </div>
           </div>
 
-          <nav
-            className="flex gap-1.5 overflow-x-auto px-4 pb-3"
-            aria-label="Admin sections"
-          >
+          <nav className="flex gap-1 overflow-x-auto px-3 pb-2.5" aria-label="Admin sections">
             {NAV_ITEMS.map(({ id, shortLabel, Icon }) => {
               const active = tab === id;
               return (
@@ -575,23 +645,21 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                   key={id}
                   type="button"
                   onClick={() => setTab(id)}
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition cursor-pointer"
+                  aria-current={active ? "page" : undefined}
+                  className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium transition-colors cursor-pointer"
                   style={{
-                    background: active ? "var(--brand-accent)" : "var(--bg-muted)",
-                    color: active ? "var(--brand-ink)" : "var(--text-primary)",
-                    borderColor: active ? "var(--brand-accent)" : "var(--border-subtle)",
+                    background: active ? "var(--bg-muted)" : "transparent",
+                    color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                    boxShadow: active ? "inset 0 0 0 1px var(--border-subtle)" : "none",
                   }}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon
+                    className="h-3.5 w-3.5"
+                    style={{ color: active ? "var(--brand-accent-text)" : "var(--text-tertiary)" }}
+                  />
                   {shortLabel}
                   {id === "doctor" && warningCount > 0 && (
-                    <span
-                      className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
-                      style={{
-                        background: active ? "rgba(0,0,0,0.14)" : "rgba(245, 158, 11, 0.2)",
-                        color: active ? "var(--brand-ink)" : "#d97706",
-                      }}
-                    >
+                    <span className="ea-badge ea-badge-warning h-[18px] px-1.5 tabular-nums">
                       {warningCount}
                     </span>
                   )}
@@ -601,78 +669,61 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
           </nav>
         </header>
 
-        {/* Desktop Content Top Bar */}
-        <div
-          className="hidden items-center justify-between border-b px-8 py-5 lg:flex"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">{activeNav.label}</h1>
-            <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
-              {activeNav.description}
-            </p>
-          </div>
-          <ThemeToggle />
-        </div>
-
         {/* Page Body */}
-        <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          {/* Mobile Section Title */}
-          <div className="mb-5 lg:hidden">
-            <h1 className="text-lg font-semibold tracking-tight">{activeNav.label}</h1>
-            <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
-              {activeNav.description}
-            </p>
+        <main className="mx-auto w-full max-w-[1080px] flex-1 px-4 pt-6 pb-16 sm:px-6 lg:px-10 lg:pt-10">
+          <div className="mb-7 flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <h1 className="text-[22px] font-semibold tracking-tight sm:text-2xl">{activeNav.label}</h1>
+              <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
+                {activeNav.description}
+              </p>
+            </div>
+            <div className="hidden lg:block">
+              <ThemeToggle />
+            </div>
           </div>
 
-          {/* First-Run Onboarding Callout Banner */}
+          {/* First-Run Onboarding Callout */}
           {!dismissedBanner && doctor && warningCount > 0 && tab !== "doctor" && (
-            <div
-              className="mb-6 flex flex-col gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center sm:justify-between"
-              style={{
-                background: "color-mix(in srgb, var(--brand-accent) 8%, var(--bg-surface))",
-                borderColor: "color-mix(in srgb, var(--brand-accent) 30%, var(--border-subtle))",
-              }}
-            >
+            <div className="ea-alert ea-alert-info ea-rise mb-6 flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3">
                 <ShieldAlert
-                  className="mt-0.5 h-5 w-5 shrink-0"
-                  style={{ color: "var(--brand-accent)" }}
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  style={{ color: "var(--brand-accent-text)" }}
                 />
-                <div className="text-xs leading-relaxed">
-                  <div className="font-semibold">
-                    {warningCount} production setup recommendation{warningCount === 1 ? "" : "s"}
+                <div>
+                  <div className="font-medium">
+                    {warningCount} setup {warningCount === 1 ? "item needs" : "items need"} attention
                   </div>
-                  <p className="mt-0.5" style={{ color: "var(--text-secondary)" }}>
-                    Review email delivery, OAuth providers, and Turnstile protection before going live.
+                  <p className="mt-0.5 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                    Check email delivery, providers and bot protection before you go live.
                   </p>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTab("doctor")}
-                  className="ea-btn-primary min-h-[36px] px-3 text-xs"
-                >
-                  Open Doctor
-                </button>
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setDismissedBanner(true)}
-                  className="ea-btn-secondary min-h-[36px] px-2.5 text-xs"
+                  className="ea-btn-ghost min-h-8 px-3 text-[13px]"
                 >
                   Dismiss
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("doctor")}
+                  className="ea-btn-secondary min-h-8 px-3 text-[13px]"
+                >
+                  Review
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
           )}
 
           {error && (
-            <div
-              role="alert"
-              className="mb-5 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-600 dark:text-red-400"
-            >
-              {error}
+            <div role="alert" className="ea-alert ea-alert-error mb-5">
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
             </div>
           )}
 
@@ -681,7 +732,7 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
             (loading && !providersCatalog ? (
               <div className="space-y-3">
                 <div className="ea-skeleton h-28 w-full rounded-2xl" />
-                <div className="ea-skeleton h-40 w-full rounded-2xl" />
+                <div className="ea-skeleton h-64 w-full rounded-2xl" />
               </div>
             ) : providersCatalog ? (
               <ProvidersPanel catalog={providersCatalog} onToast={onToast} />
@@ -692,388 +743,186 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
 
           {/* USERS TAB */}
           {tab === "users" && (
-            <section className="space-y-5">
-              {/* Compact Metrics Strip */}
-              <div className="grid grid-cols-3 gap-3">
+            <section className="ea-rise space-y-4">
+              {/* Metrics */}
+              <div className="ea-card grid grid-cols-3">
                 {[
-                  { label: "Loaded users", value: userStats.total },
+                  { label: "Users", value: userStats.total },
                   { label: "Verified", value: userStats.verified },
                   { label: "Admins", value: userStats.admins },
-                ].map((stat) => (
-                  <div key={stat.label} className="ea-card rounded-xl px-4 py-3">
-                    <div className="text-[11px] font-medium" style={{ color: "var(--text-secondary)" }}>
+                ].map((stat, idx) => (
+                  <div
+                    key={stat.label}
+                    className={`px-4 py-4 sm:px-6 sm:py-5 ${idx > 0 ? "border-l" : ""}`}
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
                       {stat.label}
                     </div>
-                    <div className="mt-1 font-mono text-xl font-semibold tabular-nums">
+                    <div className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums sm:text-[28px]">
                       {stat.value}
                     </div>
                   </div>
                 ))}
               </div>
 
-              {/* Search, Refresh & Invite Bar */}
-              <div className="flex flex-col gap-2.5 sm:flex-row">
+              {/* Toolbar */}
+              <div className="flex items-center gap-2">
                 <div className="relative flex-1">
                   <Search
-                    className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2"
+                    className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
                     style={{ color: "var(--text-tertiary)" }}
                   />
                   <input
                     type="search"
                     enterKeyHint="search"
                     aria-label="Search users"
-                    placeholder="Search users by email or name..."
+                    placeholder="Search users"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    className="ea-input pl-10"
+                    className="ea-input min-h-10 pl-9 text-sm"
                   />
                 </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void loadTab()}
-                    className="ea-btn-secondary min-h-[44px] flex-1 px-4 sm:flex-none"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-                    Refresh
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInviteOpen(true)}
-                    className="ea-btn-primary min-h-[44px] flex-1 px-4 text-sm sm:flex-none"
-                  >
-                    <UserPlus className="h-4 w-4" />
-                    Invite user
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadTab()}
+                  aria-label="Refresh users"
+                  title="Refresh"
+                  className="ea-btn-secondary min-h-10 w-10 shrink-0 px-0"
+                >
+                  <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInviteOpen(true)}
+                  className="ea-btn-primary min-h-10 shrink-0 px-3.5"
+                >
+                  <UserPlus className="h-4 w-4" />
+                  <span className="hidden sm:inline">Invite user</span>
+                  <span className="sm:hidden">Invite</span>
+                </button>
               </div>
 
               {loading && users.length === 0 ? (
-                <div className="space-y-2.5">
-                  <div className="ea-skeleton h-16 w-full rounded-xl" />
-                  <div className="ea-skeleton h-16 w-full rounded-xl" />
-                  <div className="ea-skeleton h-16 w-full rounded-xl" />
+                <div className="ea-card space-y-px overflow-hidden">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="flex items-center gap-3 px-4 py-3.5">
+                      <div className="ea-skeleton h-9 w-9 rounded-full" />
+                      <div className="flex-1 space-y-1.5">
+                        <div className="ea-skeleton h-3.5 w-40" />
+                        <div className="ea-skeleton h-3 w-56" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : users.length === 0 ? (
+                <div className="ea-card flex flex-col items-center px-6 py-14 text-center">
+                  <span
+                    className="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full"
+                    style={{ background: "var(--bg-muted)", color: "var(--text-tertiary)" }}
+                  >
+                    <Users className="h-5 w-5" />
+                  </span>
+                  <p className="text-sm font-medium">No users found</p>
+                  <p className="mt-1 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                    {search ? "Try another name or email." : "Invite someone to get started."}
+                  </p>
                 </div>
               ) : (
                 <>
                   {/* Desktop Table */}
-                  <div className="ea-card hidden overflow-x-auto rounded-2xl md:block">
-                    <table className="w-full text-left text-sm">
-                      <thead
-                        className="border-b text-[11px] font-semibold uppercase tracking-wider"
-                        style={{
-                          background: "var(--bg-muted)",
-                          borderColor: "var(--border-subtle)",
-                          color: "var(--text-secondary)",
-                        }}
-                      >
+                  <div className="ea-card hidden overflow-x-auto md:block">
+                    <table className="ea-table">
+                      <thead>
                         <tr>
-                          <th className="px-4 py-3">User</th>
-                          <th className="px-4 py-3">Role</th>
-                          <th className="px-4 py-3">Status</th>
-                          <th className="px-4 py-3 text-right">Actions</th>
+                          <th className="rounded-tl-[16px]">User</th>
+                          <th>Role</th>
+                          <th>Status</th>
+                          <th>Joined</th>
+                          <th className="w-12 rounded-tr-[16px]">
+                            <span className="sr-only">Actions</span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody>
                         {users.map((u) => {
                           const isSelf = u.id === currentUserId;
-                          const nextRole = u.role === "admin" ? "user" : "admin";
                           return (
-                            <tr
-                              key={u.id}
-                              className="border-b last:border-b-0"
-                              style={{ borderColor: "var(--border-subtle)" }}
-                            >
-                              <td className="px-4 py-3.5">
+                            <tr key={u.id}>
+                              <td>
                                 <div className="flex items-center gap-3">
-                                  <div
-                                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
-                                    style={{
-                                      background: "var(--bg-muted)",
-                                      color: "var(--text-primary)",
-                                    }}
-                                  >
+                                  <span className="ea-avatar h-9 w-9 text-xs">
                                     {getInitials(u.name, u.email)}
-                                  </div>
+                                  </span>
                                   <div className="min-w-0">
                                     <div className="flex items-center gap-1.5 font-medium">
                                       <span className="truncate">{u.name || "Unnamed"}</span>
                                       {isSelf && (
-                                        <span
-                                          className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                                          style={{
-                                            background: "var(--bg-muted)",
-                                            color: "var(--text-secondary)",
-                                          }}
-                                        >
-                                          You
+                                        <span className="text-xs font-normal" style={{ color: "var(--text-tertiary)" }}>
+                                          (you)
                                         </span>
                                       )}
                                     </div>
-                                    <div
-                                      className="truncate text-xs"
-                                      style={{ color: "var(--text-secondary)" }}
-                                    >
+                                    <div className="truncate text-[13px]" style={{ color: "var(--text-secondary)" }}>
                                       {u.email}
                                     </div>
                                   </div>
                                 </div>
                               </td>
-                              <td className="px-4 py-3.5">
-                                <span
-                                  className="inline-flex rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase"
-                                  style={{
-                                    background:
-                                      u.role === "admin"
-                                        ? "color-mix(in srgb, var(--brand-accent) 16%, transparent)"
-                                        : "var(--bg-muted)",
-                                    color:
-                                      u.role === "admin"
-                                        ? "var(--brand-accent-text)"
-                                        : "var(--text-secondary)",
-                                  }}
-                                >
-                                  {u.role}
-                                </span>
+                              <td>{roleBadge(u)}</td>
+                              <td>{statusBadge(u)}</td>
+                              <td
+                                className="whitespace-nowrap text-[13px] tabular-nums"
+                                style={{ color: "var(--text-secondary)" }}
+                              >
+                                {formatShortDate(u.createdAt)}
                               </td>
-                              <td className="px-4 py-3.5 text-xs">
-                                {u.banned ? (
-                                  <span className="inline-flex rounded-full bg-red-500/15 px-2.5 py-0.5 font-medium text-red-600 dark:text-red-400">
-                                    Banned
-                                  </span>
-                                ) : u.emailVerified ? (
-                                  <span className="inline-flex rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-                                    Verified
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex rounded-full bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-700 dark:text-amber-400">
-                                    Unverified
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3.5 text-right">
-                                <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                  {!u.emailVerified && (
-                                    <button
-                                      type="button"
-                                      title="Resend email verification link"
-                                      onClick={() =>
-                                        setPendingAction({ kind: "resend-verification", user: u })
-                                      }
-                                      className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
-                                    >
-                                      <Send className="h-3.5 w-3.5" />
-                                      Verify
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    title="Send password reset email"
-                                    onClick={() =>
-                                      setPendingAction({ kind: "send-reset", user: u })
-                                    }
-                                    className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
-                                  >
-                                    <Mail className="h-3.5 w-3.5" />
-                                    Reset
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isSelf && u.role === "admin"}
-                                    title={
-                                      isSelf && u.role === "admin"
-                                        ? "Cannot demote your own account"
-                                        : nextRole === "admin"
-                                          ? "Promote to admin"
-                                          : "Demote to user"
-                                    }
-                                    onClick={() =>
-                                      setPendingAction({ kind: "role", user: u, nextRole })
-                                    }
-                                    className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
-                                  >
-                                    {nextRole === "admin" ? (
-                                      <UserCheck className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <UserMinus className="h-3.5 w-3.5" />
-                                    )}
-                                    {nextRole === "admin" ? "Promote" : "Demote"}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPendingAction({ kind: "revoke", user: u })}
-                                    className="ea-btn-secondary min-h-[34px] px-2.5 text-xs"
-                                  >
-                                    <KeyRound className="h-3.5 w-3.5" />
-                                    Revoke
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={isSelf}
-                                    title={isSelf ? "Cannot ban your own account" : undefined}
-                                    onClick={() => setPendingAction({ kind: "ban", user: u })}
-                                    className="inline-flex min-h-[34px] items-center gap-1 rounded-[10px] border px-2.5 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-40 dark:text-red-400 cursor-pointer disabled:cursor-not-allowed"
-                                    style={{ borderColor: "var(--border-subtle)" }}
-                                  >
-                                    <Ban className="h-3.5 w-3.5" />
-                                    {u.banned ? "Unban" : "Ban"}
-                                  </button>
-                                </div>
+                              <td className="text-right">
+                                <RowActions
+                                  label={`Actions for ${u.email}`}
+                                  items={userActions(u)}
+                                />
                               </td>
                             </tr>
                           );
                         })}
-                        {users.length === 0 && (
-                          <tr>
-                            <td
-                              colSpan={4}
-                              className="px-4 py-10 text-center text-sm"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              No users match your search.
-                            </td>
-                          </tr>
-                        )}
                       </tbody>
                     </table>
                   </div>
 
-                  {/* Mobile Card Stack */}
-                  <div className="space-y-3 md:hidden">
+                  {/* Mobile List */}
+                  <ul className="ea-card overflow-hidden md:hidden">
                     {users.map((u) => {
                       const isSelf = u.id === currentUserId;
-                      const nextRole = u.role === "admin" ? "user" : "admin";
                       return (
-                        <article key={u.id} className="ea-card rounded-2xl p-4">
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex min-w-0 items-center gap-3">
-                              <div
-                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
-                                style={{ background: "var(--bg-muted)" }}
-                              >
-                                {getInitials(u.name, u.email)}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="truncate text-sm font-semibold">
-                                  {u.name || "Unnamed"} {isSelf ? "(You)" : ""}
-                                </div>
-                                <div
-                                  className="truncate text-xs"
-                                  style={{ color: "var(--text-secondary)" }}
-                                >
-                                  {u.email}
-                                </div>
-                              </div>
+                        <li
+                          key={u.id}
+                          className="flex items-center gap-3 border-b px-4 py-3.5 last:border-b-0"
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          <span className="ea-avatar h-9 w-9 text-xs">{getInitials(u.name, u.email)}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-medium">
+                              {u.name || "Unnamed"}
+                              {isSelf && (
+                                <span className="ml-1 text-xs font-normal" style={{ color: "var(--text-tertiary)" }}>
+                                  (you)
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                              {u.email}
+                            </div>
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {roleBadge(u)}
+                              {statusBadge(u)}
                             </div>
                           </div>
-
-                          <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
-                            <span
-                              className="rounded-full px-2 py-0.5 font-mono font-semibold uppercase"
-                              style={{
-                                background:
-                                  u.role === "admin"
-                                    ? "color-mix(in srgb, var(--brand-accent) 16%, transparent)"
-                                    : "var(--bg-muted)",
-                                color:
-                                  u.role === "admin"
-                                    ? "var(--brand-accent-text)"
-                                    : "var(--text-secondary)",
-                              }}
-                            >
-                              {u.role}
-                            </span>
-                            {u.banned ? (
-                              <span className="rounded-full bg-red-500/15 px-2 py-0.5 font-medium text-red-600 dark:text-red-400">
-                                Banned
-                              </span>
-                            ) : u.emailVerified ? (
-                              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-400">
-                                Verified
-                              </span>
-                            ) : (
-                              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-700 dark:text-amber-400">
-                                Unverified
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="mt-4 grid grid-cols-3 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setPendingAction({ kind: "send-reset", user: u })}
-                              className="ea-btn-secondary min-h-[40px] px-2 text-xs"
-                            >
-                              Reset pw
-                            </button>
-                            {!u.emailVerified ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setPendingAction({ kind: "resend-verification", user: u })
-                                }
-                                className="ea-btn-secondary min-h-[40px] px-2 text-xs"
-                              >
-                                Verify
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isSelf && u.role === "admin"}
-                                onClick={() =>
-                                  setPendingAction({ kind: "role", user: u, nextRole })
-                                }
-                                className="ea-btn-secondary min-h-[40px] px-2 text-xs"
-                              >
-                                {nextRole === "admin" ? "Promote" : "Demote"}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setPendingAction({ kind: "revoke", user: u })}
-                              className="ea-btn-secondary min-h-[40px] px-2 text-xs"
-                            >
-                              Revoke
-                            </button>
-                          </div>
-
-                          <div className="mt-2 grid grid-cols-2 gap-2">
-                            {!u.emailVerified && (
-                              <button
-                                type="button"
-                                disabled={isSelf && u.role === "admin"}
-                                onClick={() =>
-                                  setPendingAction({ kind: "role", user: u, nextRole })
-                                }
-                                className="ea-btn-secondary min-h-[40px] px-2 text-xs"
-                              >
-                                {nextRole === "admin" ? "Promote" : "Demote"}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={isSelf}
-                              onClick={() => setPendingAction({ kind: "ban", user: u })}
-                              className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-[10px] border px-2 text-xs font-medium text-red-600 transition hover:bg-red-500/10 disabled:opacity-40 dark:text-red-400 cursor-pointer disabled:cursor-not-allowed ${
-                                u.emailVerified ? "col-span-2" : ""
-                              }`}
-                              style={{ borderColor: "var(--border-subtle)" }}
-                            >
-                              {u.banned ? "Unban user" : "Ban user"}
-                            </button>
-                          </div>
-                        </article>
+                          <RowActions label={`Actions for ${u.email}`} items={userActions(u)} />
+                        </li>
                       );
                     })}
-                    {users.length === 0 && (
-                      <div
-                        className="ea-card rounded-2xl p-8 text-center text-sm"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        No users match your search.
-                      </div>
-                    )}
-                  </div>
+                  </ul>
                 </>
               )}
             </section>
@@ -1081,151 +930,167 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
 
           {/* DOCTOR TAB */}
           {tab === "doctor" && (
-            <section className="space-y-5">
+            <section className="ea-rise space-y-4">
               {loading && !doctor ? (
                 <div className="space-y-3">
-                  <div className="ea-skeleton h-20 w-full rounded-2xl" />
-                  <div className="ea-skeleton h-24 w-full rounded-2xl" />
-                  <div className="ea-skeleton h-24 w-full rounded-2xl" />
+                  <div className="ea-skeleton h-32 w-full rounded-2xl" />
+                  <div className="ea-skeleton h-64 w-full rounded-2xl" />
                 </div>
-              ) : doctor ? (
+              ) : doctor && docSummary ? (
                 <>
-                  {/* Runtime Configuration Summary */}
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    {[
-                      { label: "Email transport", value: doctor.transport.email },
-                      { label: "Password hasher", value: doctor.transport.passwordHasher },
-                      {
-                        label: "Edge rate limit",
-                        value: doctor.transport.rateLimitBinding ? "Active" : "Optional",
-                      },
-                      {
-                        label: "Turnstile WAF",
-                        value: doctor.transport.turnstile ? "Active" : "Off",
-                      },
-                    ].map((item) => (
-                      <div key={item.label} className="ea-card rounded-xl p-3.5">
-                        <div
-                          className="text-[11px] font-medium"
-                          style={{ color: "var(--text-secondary)" }}
+                  {/* Health summary */}
+                  <div className="ea-card overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+                      <div className="flex items-center gap-4">
+                        <span
+                          className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                          style={{
+                            background:
+                              docSummary.fails > 0
+                                ? "rgb(239 68 68 / 0.1)"
+                                : docSummary.warns > 0
+                                  ? "rgb(245 158 11 / 0.12)"
+                                  : "rgb(16 185 129 / 0.1)",
+                          }}
                         >
-                          {item.label}
-                        </div>
-                        <div className="mt-1 truncate font-mono text-xs font-semibold">
-                          {item.value}
+                          {docSummary.fails > 0 ? (
+                            <XCircle className="h-5 w-5 text-red-500" />
+                          ) : docSummary.warns > 0 ? (
+                            <AlertTriangle className="h-5 w-5 text-amber-500" />
+                          ) : (
+                            <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                          )}
+                        </span>
+                        <div>
+                          <div className="text-base font-semibold tracking-tight">
+                            {docSummary.fails > 0
+                              ? `${docSummary.fails} ${docSummary.fails === 1 ? "check failed" : "checks failed"}`
+                              : docSummary.warns > 0
+                                ? `${docSummary.warns} ${docSummary.warns === 1 ? "warning" : "warnings"}`
+                                : "All checks passed"}
+                          </div>
+                          <div className="mt-0.5 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                            Last run {formatShortTime(doctor.checkedAt)}
+                          </div>
                         </div>
                       </div>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => void loadTab()}
+                        className="ea-btn-secondary min-h-9 px-3 text-[13px]"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+                        Run again
+                      </button>
+                    </div>
+                    <dl
+                      className="grid grid-cols-2 border-t sm:grid-cols-4"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    >
+                      {[
+                        { label: "Email", value: doctor.transport.email },
+                        { label: "Password hashing", value: doctor.transport.passwordHasher },
+                        {
+                          label: "Rate limit",
+                          value: doctor.transport.rateLimitBinding ? "On" : "Off",
+                        },
+                        { label: "Turnstile", value: doctor.transport.turnstile ? "On" : "Off" },
+                      ].map((item, idx) => (
+                        <div
+                          key={item.label}
+                          className={`px-5 py-3.5 sm:px-6 ${idx % 2 === 1 ? "border-l" : ""} ${idx >= 2 ? "border-t sm:border-t-0" : ""} ${idx === 2 ? "sm:border-l" : ""}`}
+                          style={{ borderColor: "var(--border-subtle)" }}
+                        >
+                          <dt className="text-xs" style={{ color: "var(--text-tertiary)" }}>
+                            {item.label}
+                          </dt>
+                          <dd className="mt-1 truncate font-mono text-[13px] font-medium">{item.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
                   </div>
 
-                  {/* Send Test Email Card (verifies Cloudflare Email Service / Resend / Dev Inbox) */}
-                  <div className="ea-card rounded-2xl p-4 sm:p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <Mail className="h-4 w-4" style={{ color: "var(--brand-accent-text)" }} />
-                        <h2 className="text-sm font-semibold tracking-tight">
-                          Test Email Delivery
-                        </h2>
-                      </div>
-                      <span
-                        className="rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium"
-                        style={{
-                          background: "var(--bg-muted)",
-                          color: "var(--text-secondary)",
-                        }}
+                  {/* Checks */}
+                  <ul className="ea-card overflow-hidden">
+                    {doctor.checks.map((chk) => (
+                      <li
+                        key={chk.check}
+                        className="flex gap-3.5 border-b px-5 py-4 last:border-b-0 sm:px-6"
+                        style={{ borderColor: "var(--border-subtle)" }}
                       >
-                        {doctor.transport.email}
-                      </span>
+                        <span className="mt-0.5 shrink-0">
+                          {chk.status === "pass" ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                          ) : chk.status === "warn" ? (
+                            <AlertTriangle className="h-4 w-4 text-amber-500" />
+                          ) : (
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                            <p className="text-sm leading-relaxed">{chk.message}</p>
+                            <span className="font-mono text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                              {chk.check}
+                            </span>
+                          </div>
+                          {chk.fix && (
+                            <pre className="ea-code mt-2.5 overflow-x-auto px-3 py-2.5">
+                              <code>{chk.fix}</code>
+                            </pre>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+
+                  {/* Test email */}
+                  <div className="ea-card p-5 sm:p-6">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-semibold">Send a test email</h2>
+                        <p className="ea-hint mt-0.5">
+                          Sent with <span className="font-mono">{doctor.transport.email}</span>. Leave
+                          empty to send it to yourself.
+                        </p>
+                      </div>
                     </div>
-                    <p
-                      className="mt-1 text-xs leading-relaxed"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      Verify Cloudflare Email Service domain onboarding, DNS (SPF/DKIM/DMARC), or
-                      Resend delivery in one click. Leave blank to send to your admin email.
-                    </p>
                     <form
                       onSubmit={(e) => void handleSendTestEmail(e)}
-                      className="mt-3.5 flex flex-col gap-2.5 sm:flex-row"
+                      className="mt-4 flex flex-col gap-2 sm:flex-row"
                     >
                       <input
                         type="email"
                         spellCheck={false}
                         aria-label="Test email recipient"
-                        placeholder="Recipient email (defaults to your admin email)"
+                        placeholder="name@company.com"
                         value={testEmailTo}
                         onChange={(e) => setTestEmailTo(e.target.value)}
-                        className="ea-input flex-1"
+                        className="ea-input min-h-10 flex-1 text-sm"
                       />
                       <button
                         type="submit"
                         disabled={testEmailBusy}
-                        className="ea-btn-primary min-h-[44px] shrink-0 px-4 text-sm"
+                        className="ea-btn-secondary min-h-10 shrink-0 px-4"
                       >
                         <Send className="h-4 w-4" />
-                        {testEmailBusy ? "Sending..." : "Send test email"}
+                        {testEmailBusy ? "Sending..." : "Send test"}
                       </button>
                     </form>
                     {testEmailResult && (
                       <div
                         role="status"
-                        className={`mt-3 rounded-xl border p-3 text-xs leading-relaxed ${
-                          testEmailResult.ok
-                            ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                            : "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
-                        }`}
+                        className={`ea-alert mt-3 flex-col gap-1 ${testEmailResult.ok ? "ea-alert-success" : "ea-alert-error"}`}
                       >
                         <div className="font-medium">
-                          {testEmailResult.code ? `[${testEmailResult.code}] ` : ""}
+                          {testEmailResult.code ? `${testEmailResult.code}: ` : ""}
                           {testEmailResult.message}
                         </div>
                         {testEmailResult.remediation && (
-                          <div className="mt-1 opacity-90">{testEmailResult.remediation}</div>
+                          <div className="opacity-90">{testEmailResult.remediation}</div>
                         )}
                       </div>
                     )}
-                  </div>
-
-                  {/* Diagnostic Checks */}
-                  <div className="space-y-3">
-                    {doctor.checks.map((chk) => (
-                      <article key={chk.check} className="ea-card rounded-2xl p-4 sm:p-5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            {chk.status === "pass" ? (
-                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                            ) : chk.status === "warn" ? (
-                              <AlertTriangle className="h-4 w-4 text-amber-500" />
-                            ) : (
-                              <XCircle className="h-4 w-4 text-red-500" />
-                            )}
-                            <span className="font-mono text-sm font-semibold">{chk.check}</span>
-                          </div>
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase ${
-                              chk.status === "pass"
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                                : chk.status === "warn"
-                                  ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
-                                  : "bg-red-500/15 text-red-600 dark:text-red-400"
-                            }`}
-                          >
-                            {chk.status}
-                          </span>
-                        </div>
-                        <p
-                          className="mt-2 text-sm leading-relaxed"
-                          style={{ color: "var(--text-secondary)" }}
-                        >
-                          {chk.message}
-                        </p>
-                        {chk.fix && (
-                          <pre className="mt-3 overflow-x-auto rounded-xl bg-[#0d0e12] p-3 font-mono text-xs text-zinc-100">
-                            <code>{chk.fix}</code>
-                          </pre>
-                        )}
-                      </article>
-                    ))}
                   </div>
                 </>
               ) : null}
@@ -1234,115 +1099,101 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
 
           {/* AUDIT LOGS TAB */}
           {tab === "audit" && (
-            <section className="space-y-4">
+            <section className="ea-rise">
               {loading && logs.length === 0 ? (
-                <div className="space-y-2.5">
-                  <div className="ea-skeleton h-14 w-full rounded-xl" />
-                  <div className="ea-skeleton h-14 w-full rounded-xl" />
-                  <div className="ea-skeleton h-14 w-full rounded-xl" />
+                <div className="ea-skeleton h-64 w-full rounded-2xl" />
+              ) : logs.length === 0 ? (
+                <div className="ea-card flex flex-col items-center px-6 py-14 text-center">
+                  <span
+                    className="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-full"
+                    style={{ background: "var(--bg-muted)", color: "var(--text-tertiary)" }}
+                  >
+                    <ScrollText className="h-5 w-5" />
+                  </span>
+                  <p className="text-sm font-medium">No events yet</p>
+                  <p className="mt-1 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                    Sign-ups, bans and key changes will show up here.
+                  </p>
                 </div>
               ) : (
                 <>
-                  {/* Desktop Audit Table */}
-                  <div className="ea-card hidden overflow-x-auto rounded-2xl md:block">
-                    <table className="w-full text-left text-xs">
-                      <thead
-                        className="border-b text-[11px] font-semibold uppercase tracking-wider"
-                        style={{
-                          background: "var(--bg-muted)",
-                          borderColor: "var(--border-subtle)",
-                          color: "var(--text-secondary)",
-                        }}
-                      >
+                  <div className="ea-card hidden overflow-x-auto md:block">
+                    <table className="ea-table">
+                      <thead>
                         <tr>
-                          <th className="px-4 py-3">Time</th>
-                          <th className="px-4 py-3">Event</th>
-                          <th className="px-4 py-3">Actor</th>
-                          <th className="px-4 py-3">Edge</th>
+                          <th className="rounded-tl-[16px]">Event</th>
+                          <th>Actor</th>
+                          <th>Location</th>
+                          <th className="rounded-tr-[16px] text-right">Time</th>
                         </tr>
                       </thead>
                       <tbody>
                         {logs.map((entry) => (
-                          <tr
-                            key={entry.id}
-                            className="border-b last:border-b-0"
-                            style={{ borderColor: "var(--border-subtle)" }}
-                          >
+                          <tr key={entry.id}>
+                            <td>
+                              <span className="font-mono text-[13px] font-medium">{entry.event}</span>
+                            </td>
+                            <td>
+                              <div className="flex items-center gap-2">
+                                <span className={`ea-badge ${entry.actorType === "agent" ? "ea-badge-accent" : ""}`}>
+                                  {entry.actorType === "agent" ? (
+                                    <Bot className="h-3 w-3" />
+                                  ) : (
+                                    <User className="h-3 w-3" />
+                                  )}
+                                  {entry.actorType}
+                                </span>
+                                {entry.userId && (
+                                  <span
+                                    className="font-mono text-xs"
+                                    style={{ color: "var(--text-tertiary)" }}
+                                    title={entry.userId}
+                                  >
+                                    {entry.userId.slice(0, 8)}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                              {[entry.country, entry.colo].filter(Boolean).join(" / ") || "Local"}
+                            </td>
                             <td
-                              className="whitespace-nowrap px-4 py-3 font-mono"
+                              className="whitespace-nowrap text-right text-[13px] tabular-nums"
                               style={{ color: "var(--text-secondary)" }}
                             >
                               {formatShortTime(entry.createdAt)}
                             </td>
-                            <td className="px-4 py-3 font-mono font-semibold">{entry.event}</td>
-                            <td className="px-4 py-3">
-                              {entry.actorType}{" "}
-                              {entry.userId ? (
-                                <span
-                                  className="font-mono"
-                                  style={{ color: "var(--text-tertiary)" }}
-                                >
-                                  ({entry.userId.slice(0, 8)}…)
-                                </span>
-                              ) : null}
-                            </td>
-                            <td
-                              className="whitespace-nowrap px-4 py-3 font-mono"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              {[entry.country, entry.colo].filter(Boolean).join(" / ") || "local"}
-                            </td>
                           </tr>
                         ))}
-                        {logs.length === 0 && (
-                          <tr>
-                            <td
-                              colSpan={4}
-                              className="px-4 py-10 text-center text-sm"
-                              style={{ color: "var(--text-secondary)" }}
-                            >
-                              No audit events recorded yet.
-                            </td>
-                          </tr>
-                        )}
                       </tbody>
                     </table>
                   </div>
 
-                  {/* Mobile Audit Cards */}
-                  <div className="space-y-2.5 md:hidden">
+                  <ul className="ea-card overflow-hidden md:hidden">
                     {logs.map((entry) => (
-                      <article key={entry.id} className="ea-card rounded-xl p-3.5 text-xs">
+                      <li
+                        key={entry.id}
+                        className="border-b px-4 py-3 last:border-b-0"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono font-semibold">{entry.event}</span>
+                          <span className="truncate font-mono text-[13px] font-medium">{entry.event}</span>
                           <span
-                            className="font-mono text-[11px]"
+                            className="shrink-0 text-xs tabular-nums"
                             style={{ color: "var(--text-tertiary)" }}
                           >
-                            {[entry.country, entry.colo].filter(Boolean).join(" / ") || "local"}
+                            {formatShortTime(entry.createdAt)}
                           </span>
                         </div>
-                        <div
-                          className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
-                          style={{ color: "var(--text-secondary)" }}
-                        >
-                          <span>
+                        <div className="mt-1.5 flex items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
+                          <span className={`ea-badge ${entry.actorType === "agent" ? "ea-badge-accent" : ""}`}>
                             {entry.actorType}
-                            {entry.userId ? ` · ${entry.userId.slice(0, 8)}…` : ""}
                           </span>
-                          <span className="font-mono">{formatShortTime(entry.createdAt)}</span>
+                          <span>{[entry.country, entry.colo].filter(Boolean).join(" / ") || "Local"}</span>
                         </div>
-                      </article>
+                      </li>
                     ))}
-                    {logs.length === 0 && (
-                      <div
-                        className="ea-card rounded-2xl p-8 text-center text-sm"
-                        style={{ color: "var(--text-secondary)" }}
-                      >
-                        No audit events recorded yet.
-                      </div>
-                    )}
-                  </div>
+                  </ul>
                 </>
               )}
             </section>

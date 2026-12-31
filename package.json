@@ -15,8 +15,8 @@
   "type": "module",
   "packageManager": "pnpm@12.21.0",
   "scripts": {
-    "dev": "wrangler dev",
-    "dev:demo": "wrangler dev -c wrangler.jsonc -c examples/hono-rpc/wrangler.jsonc",
+    "dev": "wrangler dev --define __EDGE_AUTH_DEV_BUILD__:true",
+    "dev:demo": "wrangler dev --define __EDGE_AUTH_DEV_BUILD__:true -c wrangler.jsonc -c examples/hono-rpc/wrangler.jsonc",
     "dev:ui": "pnpm --filter @edge-auth/worker dev:ui",
     "build": "pnpm --filter @edge-auth/cloudflare build && pnpm --filter @edge-auth/client build && pnpm --filter @edge-auth/worker build",
     "build:workerd": "node scripts/build-workerd.mjs",

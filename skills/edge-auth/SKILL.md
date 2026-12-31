@@ -46,7 +46,7 @@ If the user provides an existing `edge-auth` URL (e.g. `https://auth.myapp.com`)
    ```
 4. For local multi-worker dev:
    ```bash
-   pnpm exec wrangler dev -c <path-to-edge-auth>/wrangler.jsonc -c ./wrangler.jsonc
+   pnpm exec wrangler dev --define __EDGE_AUTH_DEV_BUILD__:true -c <path-to-edge-auth>/wrangler.jsonc -c ./wrangler.jsonc
    ```
 
 ## 4. Automated E2E Testing in Local Dev (Agents)

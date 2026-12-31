@@ -29,7 +29,7 @@ pnpm deploy               # Build + remote D1 migrations + wrangler deploy
 
 1. **Read `THREAT-MODEL.md` before modifying auth, RPC, Turnstile, origin, or dev-route code.**
 2. **Never store request-scoped state (`env`, `cf`, headers, cookies, Better Auth instances) in module-level mutable variables.**
-3. **Never weaken the triple-gate on `/__dev/*` routes** (build-time guard + `EDGE_AUTH_DEV_MODE === "true"` + loopback host check).
+3. **Never weaken the triple-gate on `/__dev/*` routes** (build-time guard `__EDGE_AUTH_DEV_BUILD__`, defined only by `pnpm dev` / Vitest + `EDGE_AUTH_DEV_MODE === "true"` + loopback host check).
 4. **Never expose secrets, binding names, or fix commands on public `/api/edge-auth/health`**—diagnostics belong exclusively on admin/RPC `doctor`.
 5. **Never promote `ADMIN_EMAILS` without verifying `user.emailVerified === true`.**
 6. **Always use SHA-256 + `crypto.subtle.timingSafeEqual()` for secret/signature comparisons**, and `crypto.randomUUID()` / `crypto.getRandomValues()` (never `Math.random()`).

@@ -95,7 +95,7 @@ flowchart TB
 
 ### For Humans (Developers & End-Users)
 - **One-Click Deploy to Cloudflare OR Self-Host via `workerd`:** Deploy globally to Cloudflare Workers + D1 in one click, **or** self-host the exact same codebase on your own Docker / Kubernetes / VPC infrastructure using Cloudflare's open-source `workerd` runtime ([`docs/self-hosting-workerd.md`](./docs/self-hosting-workerd.md)).
-- **Complete Auth Flows Out of the Box:** Email + Password (with zero-downtime `pbkdf2` ↔ `scrypt` migration), Password Reset, Email Verification, Magic Links, 6-Digit Email OTP, Passkeys (WebAuthn), **16 Zero-Code OAuth Providers**, **Unlimited Custom OIDC SSO** with email-domain auto-discovery, opt-in **Multi-Tenant Organizations & RBAC**, Anonymous → Upgraded Guest accounts, and Domain-Restricted / Invite-Only signups.
+- **Complete Auth Flows Out of the Box:** Email + Password (with zero-downtime `pbkdf2` ↔ `scrypt` migration), Password Reset, Email Verification, Magic Links, 6-Digit Email OTP, Passkeys (WebAuthn), **16 Zero-Code OAuth Providers**, **Unlimited Custom OIDC SSO** with email-domain auto-discovery, opt-in **Multi-Tenant Organizations & RBAC**, opt-in Anonymous → Upgraded Guest accounts (`ANONYMOUS_LOGIN=true`), and Domain-Restricted / Invite-Only signups.
 - **Zero-Rebuild Runtime Branding & Toggles:** Flip OAuth secrets, `ORGANIZATIONS_ENABLED`, `BRAND_NAME`, `BRAND_LOGO_URL`, `BRAND_ACCENT_COLOR`, `PASSWORD_LOGIN=false`, or `HOSTED_UI_ENABLED=false` (headless mode) via env vars—UI updates automatically with zero rebuilds.
 - **Hosted Login UI & Admin Dashboard (0ms Worker CPU):** Served from Cloudflare Workers Static Assets with native `color-scheme` light/dark theming, accessible autofill forms, user search/ban/instant-revoke, **Providers & Setup**, **Doctor Diagnostics**, **Audit Logs**, self-service **Agent API Keys**, and a live **"Connect Your App"** code generator.
 - **Zero-Account Local Dev Inbox (`/__dev/emails`):** Inspect verification links, magic links, org invites, and 6-digit OTPs right in your browser during `pnpm dev`.
@@ -156,6 +156,8 @@ Want to test **Service Binding RPC + 1st-party `proxyAuth()`** locally with a li
 ```bash
 pnpm dev:demo
 ```
+
+> `pnpm dev` / `pnpm dev:demo` pass `--define __EDGE_AUTH_DEV_BUILD__:true` (gate 1 of the `/__dev/*` triple-gate). A plain `wrangler dev`, `wrangler deploy`, or `pnpm build:workerd` bundle never sets it, so the Dev Inbox stays off even if `EDGE_AUTH_DEV_MODE="true"` leaks into a deployed environment.
 
 Local URLs:
 - **Hosted Login UI:** `http://localhost:8787/auth/sign-in`
@@ -226,6 +228,8 @@ app.get(
 
 export default app;
 ```
+
+**What `proxyAuth()` covers:** API-style flows that complete in the same request — email/password, email OTP, sessions, sign-out, and passkeys — get first-party cookies on the consumer origin. Redirect-based flows (OAuth/OIDC callbacks, magic links, email-verification and reset links) still complete on `BETTER_AUTH_URL`, so their session cookie lands on the edge-auth origin. For those, either serve edge-auth on a subdomain of your app with `COOKIE_DOMAIN`, or host the login UI on edge-auth itself. For passkeys from a consumer origin, list that origin exactly in `TRUSTED_ORIGINS` and set `PASSKEY_RP_ID` to a registrable parent domain shared by both origins.
 
 ### 2. WebSockets & Durable Objects (30-Second Signed Tickets)
 
@@ -314,11 +318,12 @@ const valid = await verifyWebhookSignature({
 | `PASSWORD_LOGIN` / `ALLOW_SIGNUP` | Optional | `true` / `true` | Set `PASSWORD_LOGIN=false` for passwordless; `ALLOW_SIGNUP=false` for invite-only |
 | `ORGANIZATIONS_ENABLED` | Optional | `false` | Enables Better Auth multi-tenant Organizations (teams, roles, org invite emails, `activeOrganizationId`) |
 | `ALLOWED_EMAIL_DOMAINS` | Optional | Any | Restrict signups to specific domains (e.g. `company.com,subsidiary.io`) |
-| `HOSTED_UI_ENABLED` / `PUBLIC_LLMS_TXT` | Optional | `true` / `true` | Set `HOSTED_UI_ENABLED=false` (and omit `"assets"` in `wrangler.jsonc`) for strict headless API-only mode |
+| `ANONYMOUS_LOGIN` | Optional | `false` | Opt-in Better Auth anonymous guests (`POST /api/auth/sign-in/anonymous`). Each call writes a user + session row to D1, so it is Turnstile-protected (action `anonymous`) and limited to 5/min/IP. Guests get `@anonymous.invalid` emails, a domain real sign-ups can never use |
+| `HOSTED_UI_ENABLED` / `PUBLIC_LLMS_TXT` | Optional | `true` / `true` | `HOSTED_UI_ENABLED=false` makes the UI render a "disabled" notice; Static Assets still serve the bundle, so also omit `"assets"` in `wrangler.jsonc` for strict headless API-only mode (`doctor` warns about this) |
 | `BRAND_NAME` / `BRAND_LOGO_URL` / `BRAND_ACCENT_COLOR` | Optional | `edge-auth` / `#f6821f` | Runtime branding for `/auth/*`, `/admin`, and transactional emails |
 | `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET` + `TURNSTILE_HOSTNAMES` | Optional | Disabled | Auto-enables Turnstile widget + strict action & hostname Siteverify |
 | `<PROVIDER>_CLIENT_ID` + `<PROVIDER>_CLIENT_SECRET` | Optional | Disabled | Auto-enables any of **16 built-in providers** (`GOOGLE`, `GITHUB`, `APPLE`, `MICROSOFT`, `DISCORD`, `LINKEDIN`, `TWITTER`, `SLACK`, `GITLAB`, `LINEAR`, `NOTION`, `FIGMA`, `FACEBOOK`, `SPOTIFY`, `TWITCH`, `CLOUDFLARE`). Run `pnpm setup:provider` or see [`docs/providers.md`](docs/providers.md) |
-| `CUSTOM_OAUTH_PROVIDERS` *(secret)* | Optional | Disabled | Zero-code JSON array for **any OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Cognito) with optional `domains` SSO auto-discovery and `hideFromLoginButtons` |
+| `CUSTOM_OAUTH_PROVIDERS` *(secret)* | Optional | Disabled | Zero-code JSON array for **any OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Cognito) with optional `domains` SSO auto-discovery and `hideFromLoginButtons`. An IdP's `email_verified` claim is trusted **only for its `domains`** (or everywhere with explicit `"trustEmailVerified": true`), which blocks account takeover via implicit linking and `ADMIN_EMAILS` promotion from other domains |
 | `EMAIL_FROM` + (`EMAIL`, `RESEND_API_KEY`, or `EMAIL_WEBHOOK_URL`) | Optional | Dev Inbox in dev | Auto-picks Cloudflare Email Service → Resend HTTP → Signed Email Webhook → triple-gated Dev Inbox |
 | `EMAIL_REPLY_TO` / `EMAIL_SECURITY_ALERTS` | Optional | Unset / `false` | Optional Reply-To header and opt-in welcome / password-change / role / ban alert emails |
 | `AUTO_MIGRATE` / `TRUSTED_PROXY_IP_HEADER` | Optional | `false` / `cf-connecting-ip` | For self-hosted `workerd` containers/K8s behind Caddy/Nginx — see [`docs/self-hosting-workerd.md`](docs/self-hosting-workerd.md) |
@@ -375,15 +380,6 @@ Read [`THREAT-MODEL.md`](./THREAT-MODEL.md) and [`SECURITY.md`](./SECURITY.md) f
 | [`docs/`](./docs) | Guides | [`providers.md`](./docs/providers.md) (16 OAuth + Custom OIDC + SSO discovery) & [`self-hosting-workerd.md`](./docs/self-hosting-workerd.md) (Docker, Kubernetes & S3/R2 clustering) |
 | [`examples/`](./examples) | Examples | [`hono-rpc`](./examples/hono-rpc) (Service Binding RPC + 1st-party proxy) and [`external-api`](./examples/external-api) (local JWKS + webhook verification) |
 | [`skills/edge-auth`](./skills/edge-auth/SKILL.md) | Agent Skill | Installable skill for Antigravity, Claude Code, Cursor, and Codex |
-
----
-
-## Roadmap
-
-- **v0.2 (Current):** Hardened Core Worker, D1 migrations + `AUTO_MIGRATE`, Service Binding RPC, 1st-party `proxyAuth()`, zero-downtime `pbkdf2` ↔ `scrypt` password hashing, Ed25519 JWKS, Passkeys, 16 Zero-Code OAuth Providers + Unlimited Custom OIDC w/ email-domain SSO discovery, Opt-In Multi-Tenant Organizations & RBAC, Cloudflare Email Service / Resend / Signed Email Webhook, responsive Light/Dark Hosted UI & Admin Dashboard (Users, Providers & Setup, Doctor, Audit Logs, Connect), Secret Rotation, `pnpm setup:provider` CLI, Self-Hosted `workerd` Docker/K8s support, and full `workerd` test suite.
-- **v0.3:** Full OAuth 2.1 / Remote MCP Server Authorization + Scoped Human Consent UI + RFC 8628 CLI Device Code Flow.
-- **v0.4:** 2FA / TOTP (`twoFactor` plugin), SAML 2.0 enterprise SSO bridge, and Opt-in D1 Global Read Replication Sessions API.
-- **v1.0:** `npx edge-auth` standalone CLI (`init`, `connect`, `doctor`, `migrate`), npm Trusted Publishing, and Clerk/Supabase/Firebase migration importers.
 
 ---
 

@@ -29,6 +29,47 @@ export interface CustomOAuthProviderConfig {
   domains?: string[];
   /** When true, hides the button from the public login screen while still enabling email-domain SSO discovery */
   hideFromLoginButtons?: boolean;
+  /**
+   * Explicit opt-in to trust this IdP's `email_verified` claim for ANY email domain.
+   * Default `false`: the claim is trusted only for emails inside `domains`.
+   */
+  trustEmailVerified?: boolean;
+}
+
+function emailDomainOf(email: unknown): string | null {
+  if (typeof email !== "string") return null;
+  const trimmed = email.trim().toLowerCase();
+  const atIdx = trimmed.lastIndexOf("@");
+  if (atIdx <= 0 || atIdx === trimmed.length - 1) return null;
+  return trimmed.slice(atIdx + 1);
+}
+
+/**
+ * Security invariant: a custom OIDC / OAuth IdP is an authority ONLY for the email domains
+ * it declares (or every domain when the operator sets `trustEmailVerified: true`).
+ * Outside that scope its `email_verified` claim is ignored, which blocks:
+ * - implicit account linking into an existing user (Better Auth links only verified emails), and
+ * - `ADMIN_EMAILS` promotion (requires `emailVerified === true`).
+ */
+export function isCustomProviderAuthoritativeForEmail(
+  provider: Pick<CustomOAuthProviderConfig, "domains" | "trustEmailVerified">,
+  email: unknown,
+): boolean {
+  if (provider.trustEmailVerified === true) return true;
+  const domain = emailDomainOf(email);
+  if (!domain) return false;
+  return provider.domains?.includes(domain) ?? false;
+}
+
+/**
+ * Better Auth `genericOAuth` `mapProfileToUser` hook enforcing
+ * `isCustomProviderAuthoritativeForEmail`.
+ */
+export function createCustomProviderProfileMapper(
+  provider: Pick<CustomOAuthProviderConfig, "domains" | "trustEmailVerified">,
+): (profile: Record<string, unknown>) => { emailVerified?: boolean } {
+  return (profile) =>
+    isCustomProviderAuthoritativeForEmail(provider, profile.email) ? {} : { emailVerified: false };
 }
 
 /**
@@ -288,6 +329,7 @@ export function parseCustomOAuthProviders(
           .slice(0, 25)
       : [];
     const hideFromLoginButtons = item.hideFromLoginButtons === true;
+    const trustEmailVerified = item.trustEmailVerified === true;
 
     seen.add(providerId);
     out.push({
@@ -304,6 +346,7 @@ export function parseCustomOAuthProviders(
       ...(discoveryUrl ? { requireIdTokenVerification: true } : {}),
       ...(rawDomains.length > 0 ? { domains: rawDomains } : {}),
       ...(hideFromLoginButtons ? { hideFromLoginButtons: true } : {}),
+      ...(trustEmailVerified ? { trustEmailVerified: true } : {}),
     });
   }
 

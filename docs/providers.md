@@ -98,6 +98,7 @@ Connect **Okta, Auth0, Keycloak, Authentik, ZITADEL, AWS Cognito, or any interna
 **Enterprise Email-Domain Auto-Discovery:**
 - Add `"domains": ["acme.com"]` to any `CUSTOM_OAUTH_PROVIDERS` entry so entering `alice@acme.com` on `/auth/sign-in` automatically queries `POST /api/edge-auth/sso/discover` and offers a 1-click **"Continue with Okta SSO"** prompt.
 - Set `"hideFromLoginButtons": true` to keep enterprise tenant names private on the public login page while still enabling domain-based SSO discovery.
+- **Email trust is scoped to `domains`.** A custom IdP's `email_verified` claim is honored only for emails inside its `domains`. For any other email the user is created as unverified, so the IdP can neither link into an existing account with that email nor trigger `ADMIN_EMAILS` promotion. If you fully trust an IdP for every domain (e.g. your own Keycloak that verifies all addresses), set `"trustEmailVerified": true` on that entry.
 
 **Common OIDC Discovery URLs:**
 - **Okta:** `https://<org>.okta.com/.well-known/openid-configuration`

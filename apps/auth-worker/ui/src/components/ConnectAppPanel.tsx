@@ -19,7 +19,7 @@ export function ConnectAppPanel({ onToast }: ConnectAppPanelProps) {
     "worker-rpc": {
       title: "Cloudflare Worker (Service Binding RPC + 1st-Party Proxy)",
       subtitle:
-        "Zero network hops between Workers and 1st-party cookies—even on *.workers.dev domains.",
+        "Zero network hops between Workers and 1st-party cookies, even on *.workers.dev domains.",
       lang: "wrangler.jsonc + src/index.ts",
       code: `// 1. wrangler.jsonc (consumer Worker)
 {
@@ -59,7 +59,7 @@ await authClient.signIn.email({ email, password });
 const { data } = await authClient.getSession();`,
     },
     "external-jwks": {
-      title: "External Backend (Node / Python / Go — Local JWKS)",
+      title: "External Backend (Node / Python / Go, local JWKS)",
       subtitle:
         "Verify EdDSA (Ed25519) JWTs locally in <1ms with zero network call per request.",
       lang: "src/verify.ts",
@@ -92,74 +92,61 @@ if (!payload) throw new Error("Unauthorized");`,
   };
 
   return (
-    <div className="space-y-4">
-      <div
-        className="flex gap-1.5 overflow-x-auto pb-1"
-        role="tablist"
-        aria-label="Integration targets"
-      >
+    <div className="ea-rise space-y-4">
+      <div className="ea-segmented max-w-full overflow-x-auto" role="tablist" aria-label="Integration targets">
         {(
           [
             ["worker-rpc", "Worker RPC"],
             ["vite-spa", "Frontend / SPA"],
-            ["external-jwks", "External API (JWKS)"],
-            ["agent-llms", "AI Coding Agent"],
+            ["external-jwks", "External API"],
+            ["agent-llms", "AI agent"],
           ] as const
-        ).map(([id, label]) => {
-          const selected = tab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              onClick={() => setTab(id)}
-              className="min-h-[40px] shrink-0 rounded-xl border px-3.5 text-sm font-medium transition cursor-pointer"
-              style={{
-                background: selected ? "var(--brand-accent)" : "var(--bg-surface)",
-                color: selected ? "var(--brand-ink)" : "var(--text-primary)",
-                borderColor: selected ? "var(--brand-accent)" : "var(--border-subtle)",
-              }}
-            >
-              {label}
-            </button>
-          );
-        })}
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
-      <div className="ea-card overflow-hidden rounded-2xl">
-        <div
-          className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
+      <div className="ea-card overflow-hidden">
+        <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-start sm:justify-between sm:p-6">
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold tracking-tight">{active.title}</h3>
-            <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              {active.subtitle}
-            </p>
+            <h3 className="text-sm font-semibold">{active.title}</h3>
+            <p className="ea-hint mt-0.5">{active.subtitle}</p>
           </div>
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="ea-btn-secondary min-h-[38px] shrink-0 px-3 text-xs"
+            className="ea-btn-secondary min-h-9 shrink-0 px-3 text-[13px]"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-emerald-500" />
             ) : (
               <Copy className="h-3.5 w-3.5" />
             )}
-            {copied ? "Copied" : "Copy snippet"}
+            {copied ? "Copied" : "Copy"}
           </button>
         </div>
 
-        <div className="bg-[#0d0e12]">
-          <div className="flex items-center gap-2 border-b border-zinc-800/80 px-4 py-2 text-[11px] text-zinc-400">
-            <Terminal className="h-3.5 w-3.5" />
-            <span className="font-mono">{active.lang}</span>
+        <div className="px-5 pb-5 sm:px-6 sm:pb-6">
+          <div className="ea-code overflow-hidden">
+            <div
+              className="flex items-center gap-2 border-b px-4 py-2 text-[11px] text-zinc-400"
+              style={{ borderColor: "var(--code-border)" }}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              <span className="font-mono">{active.lang}</span>
+            </div>
+            <pre className="overflow-x-auto p-4 sm:p-5">
+              <code>{active.code}</code>
+            </pre>
           </div>
-          <pre className="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-zinc-100 sm:p-5">
-            <code>{active.code}</code>
-          </pre>
         </div>
       </div>
     </div>

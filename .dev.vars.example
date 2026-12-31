@@ -22,7 +22,11 @@ ADMIN_EMAILS="admin@example.com"
 
 # Optional: Custom OIDC / OAuth 2.0 SSO (Okta, Auth0, Keycloak, Authentik, AWS Cognito)
 # Supports optional "domains":["acme.com"] and "hideFromLoginButtons":true for enterprise SSO discovery
+# The IdP's email_verified claim is trusted only for its "domains" (opt out per entry with "trustEmailVerified":true)
 # CUSTOM_OAUTH_PROVIDERS='[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://your-org.okta.com/.well-known/openid-configuration","clientId":"...","clientSecret":"...","domains":["acme.com"]}]'
+
+# Optional: Anonymous guest sign-in (POST /api/auth/sign-in/anonymous; each call writes a D1 user row)
+# ANONYMOUS_LOGIN="true"
 
 # Optional: Multi-Tenant Organizations & RBAC (Teams, Roles, Invitations)
 # ORGANIZATIONS_ENABLED="true"
