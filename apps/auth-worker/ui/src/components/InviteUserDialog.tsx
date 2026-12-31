@@ -92,16 +92,15 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
       <form onSubmit={(e) => void handleSubmit(e)} className="p-6">
         <div className="flex items-center gap-2.5">
           <div
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
-            style={{ background: "var(--brand-accent)", color: "var(--brand-ink)" }}
+            className="ea-mark h-9 w-9"
           >
             <UserPlus className="h-4 w-4" />
           </div>
           <div>
-            <h1 id={titleId} className="text-base font-semibold tracking-tight">
+            <h1 id={titleId} className="text-[17px] font-semibold tracking-tight">
               Invite user
             </h1>
-            <p id={descId} className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            <p id={descId} className="ea-hint mt-0.5">
               Creates an account and emails a 48-hour password setup link.
             </p>
           </div>
@@ -109,8 +108,8 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
 
         <div className="mt-5 space-y-3.5">
           <div>
-            <label htmlFor="invite-email" className="mb-1.5 block text-xs font-medium">
-              Email address
+            <label htmlFor="invite-email" className="ea-label">
+              Email
             </label>
             <input
               id="invite-email"
@@ -125,7 +124,7 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
           </div>
 
           <div>
-            <label htmlFor="invite-name" className="mb-1.5 block text-xs font-medium">
+            <label htmlFor="invite-name" className="ea-label">
               Full name
             </label>
             <input
@@ -139,7 +138,7 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
           </div>
 
           <div>
-            <label htmlFor="invite-role" className="mb-1.5 block text-xs font-medium">
+            <label htmlFor="invite-role" className="ea-label">
               Role
             </label>
             <select
@@ -148,7 +147,7 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
               onChange={(e) => setRole(e.target.value === "admin" ? "admin" : "user")}
               className="ea-input"
             >
-              <option value="user">User (standard access)</option>
+              <option value="user">User</option>
               <option value="admin">Admin (full dashboard access)</option>
             </select>
           </div>
@@ -156,10 +155,10 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
           {error && (
             <div
               role="alert"
-              className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs leading-relaxed text-red-600 dark:text-red-400"
+              className="ea-alert ea-alert-error flex-col gap-1"
             >
               <div className="font-medium">{error.message}</div>
-              {error.remediation && <div className="mt-1 opacity-90">{error.remediation}</div>}
+              {error.remediation && <div className="opacity-90">{error.remediation}</div>}
             </div>
           )}
         </div>
@@ -173,8 +172,8 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
           >
             Cancel
           </button>
-          <button type="submit" disabled={busy} className="ea-btn-primary px-4 text-sm">
-            {busy ? "Sending invite..." : "Send invite email"}
+          <button type="submit" disabled={busy} className="ea-btn-primary px-4">
+            {busy ? "Sending..." : "Send invite"}
           </button>
         </div>
       </form>

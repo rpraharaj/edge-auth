@@ -20,5 +20,5 @@ We aim to acknowledge reports within 48 hours and provide a fix timeline promptl
 Before every release, run:
 1. `pnpm typecheck`
 2. `pnpm test` (includes Workers runtime security tests via `@cloudflare/vitest-plugin`)
-3. `pnpm build:check` (verifies Worker compressed bundle budget < 3 MB)
+3. `pnpm bundle:check` (verifies Worker compressed bundle budget < 3 MB)
 4. Security diff/full audit against `THREAT-MODEL.md`

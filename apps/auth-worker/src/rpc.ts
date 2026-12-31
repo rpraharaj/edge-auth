@@ -32,6 +32,20 @@ function toBase64Url(input: string): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+/** Parses a JSON object column without ever throwing across the RPC boundary. */
+function parseJsonObject<T extends object>(value: T | string | null | undefined): T | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") return typeof value === "object" ? value : null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+const WS_TICKET_IDENTIFIER_PREFIX = "ws-ticket:";
+
 function fromBase64Url(input: string): string | null {
   try {
     const padded =
@@ -52,7 +66,8 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
   const checks: DoctorCheck[] = [];
 
   const rotatedSecrets = parseRotatedSecrets(env.BETTER_AUTH_SECRETS);
-  const secretLen = env.BETTER_AUTH_SECRET?.trim().length ?? rotatedSecrets[0]?.value.length ?? 0;
+  // Mirror resolveConfig(): an empty BETTER_AUTH_SECRET falls back to the first rotated secret
+  const secretLen = (env.BETTER_AUTH_SECRET?.trim() || rotatedSecrets[0]?.value || "").length;
   checks.push(
     secretLen >= 32
       ? {
@@ -204,6 +219,16 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
           },
     );
 
+    if (!cfg.hostedUiEnabled && env.ASSETS) {
+      checks.push({
+        check: "hosted_ui",
+        status: "warn",
+        message:
+          "HOSTED_UI_ENABLED is false, but the Static Assets binding still serves the UI bundle (it renders a disabled notice).",
+        fix: 'Remove the "assets" block from wrangler.jsonc for strict headless API-only mode.',
+      });
+    }
+
     checks.push(
       env.AUTH_RATE_LIMITER
         ? {
@@ -329,19 +354,13 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
 
     // Extract flat scopes from metadata.scopes or permissions map
     const scopeSet = new Set<string>();
-    const rawMeta =
-      typeof keyRecord.metadata === "string"
-        ? (JSON.parse(keyRecord.metadata) as Record<string, unknown>)
-        : keyRecord.metadata;
+    const rawMeta = parseJsonObject<Record<string, unknown>>(keyRecord.metadata);
     if (Array.isArray(rawMeta?.scopes)) {
       for (const s of rawMeta.scopes) {
         if (typeof s === "string") scopeSet.add(s);
       }
     }
-    const rawPerms =
-      typeof keyRecord.permissions === "string"
-        ? (JSON.parse(keyRecord.permissions) as Record<string, string[]>)
-        : keyRecord.permissions;
+    const rawPerms = parseJsonObject<Record<string, string[]>>(keyRecord.permissions);
     if (rawPerms && typeof rawPerms === "object") {
       for (const [resource, actions] of Object.entries(rawPerms)) {
         if (Array.isArray(actions)) {
@@ -390,16 +409,36 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
     if (!session || session.user.banned) return null;
 
     const config = resolveConfig(this.env);
-    const expiresAtMs = Date.now() + 30_000; // 30-second short-lived WS ticket
+    const nowMs = Date.now();
+    const expiresAtMs = nowMs + 30_000; // 30-second short-lived WS ticket
+    const jti = crypto.randomUUID();
     const payload = JSON.stringify({
       uid: session.user.id,
       role: session.user.role,
       aud: audience,
       exp: expiresAtMs,
-      jti: crypto.randomUUID(),
+      jti,
     });
     const encoded = toBase64Url(payload);
     const sig = await signHmacSha256(config.secret, `ws-ticket:${encoded}`);
+
+    // Single-use: persist the jti so verifyWsTicket can atomically consume it exactly once.
+    // Expired rows are swept by the daily cron (`verification.expiresAt`).
+    const nowIso = new Date(nowMs).toISOString();
+    await this.env.DB.prepare(
+      `INSERT INTO "verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        crypto.randomUUID(),
+        `${WS_TICKET_IDENTIFIER_PREFIX}${jti}`,
+        session.user.id,
+        new Date(expiresAtMs).toISOString(),
+        nowIso,
+        nowIso,
+      )
+      .run();
+
     return {
       ticket: `${encoded}.${sig}`,
       expiresAt: new Date(expiresAtMs).toISOString(),
@@ -430,7 +469,7 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
     const decoded = fromBase64Url(encoded);
     if (!decoded) return null;
 
-    let parsed: { uid?: string; role?: string; aud?: string; exp?: number };
+    let parsed: { uid?: string; role?: string; aud?: string; exp?: number; jti?: string };
     try {
       parsed = JSON.parse(decoded) as typeof parsed;
     } catch {
@@ -442,8 +481,21 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
       !parsed.role ||
       parsed.aud !== audience ||
       typeof parsed.exp !== "number" ||
-      parsed.exp <= Date.now()
+      parsed.exp <= Date.now() ||
+      typeof parsed.jti !== "string" ||
+      parsed.jti.length === 0 ||
+      parsed.jti.length > 64
     ) {
+      return null;
+    }
+
+    // Replay protection: atomically consume the jti (only the first verification succeeds)
+    const consumed = await this.env.DB.prepare(
+      `DELETE FROM "verification" WHERE "identifier" = ? AND "value" = ? AND "expiresAt" > ?`,
+    )
+      .bind(`${WS_TICKET_IDENTIFIER_PREFIX}${parsed.jti}`, parsed.uid, new Date().toISOString())
+      .run();
+    if (Number(consumed.meta?.changes ?? 0) !== 1) {
       return null;
     }
 

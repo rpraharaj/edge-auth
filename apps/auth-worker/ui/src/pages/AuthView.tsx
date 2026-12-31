@@ -1,16 +1,22 @@
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Building2,
   CheckCircle2,
   Eye,
   EyeOff,
   Fingerprint,
   Hash,
+  Inbox,
   KeyRound,
+  LayoutDashboard,
+  Loader2,
+  Lock,
   LogOut,
   Mail,
+  Plus,
   Shield,
-  ShieldCheck,
 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { ApiKeysPanel } from "../components/ApiKeysPanel.js";
@@ -205,7 +211,7 @@ export function AuthView({
         await onSessionChange();
       } else if (mode === "magic-link") {
         const res = await postAuthJson(
-          "/api/auth/magic-link/send",
+          "/api/auth/sign-in/magic-link",
           { email, callbackURL: window.location.origin },
           turnstileToken,
         );
@@ -375,32 +381,37 @@ export function AuthView({
 
   // Top utility bar shared by both Signed-In and Signed-Out views
   const topBar = (
-    <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
-      <div className="flex items-center gap-2.5">
+    <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-5 py-4 sm:px-8 sm:py-5">
+      <div className="flex min-w-0 items-center gap-2.5">
         {config.brandLogoUrl ? (
           <img src={config.brandLogoUrl} alt={config.brandName} className="h-7 w-auto" />
         ) : (
-          <div
-            className="flex h-7 w-7 items-center justify-center rounded-lg"
-            style={{ background: "var(--brand-accent)", color: "var(--brand-ink)" }}
-          >
-            <KeyRound className="h-3.5 w-3.5" />
-          </div>
+          <span className="ea-mark h-7 w-7">
+            <KeyRound className="h-3.5 w-3.5" strokeWidth={2.25} />
+          </span>
         )}
-        <span className="text-sm font-semibold tracking-tight">{config.brandName}</span>
+        <span className="truncate text-[15px] font-semibold tracking-tight">{config.brandName}</span>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1">
         {config.devInboxEnabled && (
-          <a
-            href="/__dev/emails"
-            className="ea-btn-secondary h-10 !min-h-0 px-3 font-mono text-xs"
-          >
-            Dev Inbox
+          <a href="/__dev/emails" className="ea-btn-ghost min-h-9 px-3 text-[13px]">
+            <Inbox className="h-4 w-4" />
+            Dev inbox
           </a>
         )}
         <ThemeToggle />
       </div>
     </header>
+  );
+
+  const poweredBy = (
+    <p
+      className="mt-6 flex items-center justify-center gap-1.5 text-xs"
+      style={{ color: "var(--text-tertiary)" }}
+    >
+      <Lock className="h-3 w-3" />
+      Secured by edge-auth
+    </p>
   );
 
   // -------------------------------------------------------------------------
@@ -411,106 +422,129 @@ export function AuthView({
     const isAdmin = session.user.role === "admin";
 
     return (
-      <div className="ea-ambient-bg flex min-h-screen flex-col">
+      <div className="ea-ambient-bg flex min-h-[100dvh] flex-col">
         {topBar}
-        <main className="mx-auto flex w-full max-w-[540px] flex-1 flex-col justify-center px-4 pb-12 pt-4">
-          <section className="ea-card rounded-2xl p-6 sm:p-8">
-            <div className="flex flex-wrap items-center gap-4">
-              <div
-                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-sm font-bold tracking-tight"
-                style={{
-                  background: "color-mix(in srgb, var(--brand-accent) 18%, var(--bg-muted))",
-                  color: "var(--text-primary)",
-                  border: "1px solid color-mix(in srgb, var(--brand-accent) 35%, var(--border-subtle))",
-                }}
-              >
-                {initials}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="truncate text-lg font-semibold tracking-tight">
-                    {session.user.name || "Account"}
-                  </h1>
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold uppercase"
-                    style={{
-                      background: isAdmin
-                        ? "color-mix(in srgb, var(--brand-accent) 16%, transparent)"
-                        : "var(--bg-muted)",
-                      color: isAdmin ? "var(--brand-accent-text)" : "var(--text-secondary)",
-                    }}
-                  >
-                    {isAdmin && <Shield className="h-3 w-3" />}
-                    {session.user.role ?? "user"}
-                  </span>
+        <main className="mx-auto w-full max-w-[640px] flex-1 px-4 pb-16 pt-6 sm:pt-10">
+          <div className="ea-rise space-y-4">
+            {/* Identity */}
+            <section className="ea-card p-5 sm:p-6">
+              <div className="flex items-center gap-4">
+                <span className="ea-avatar h-14 w-14 text-base">{initials}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="truncate text-xl font-semibold tracking-tight">
+                      {session.user.name || "Your account"}
+                    </h1>
+                    {isAdmin ? (
+                      <span className="ea-badge ea-badge-accent">
+                        <Shield className="h-3 w-3" />
+                        Admin
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-0.5 truncate text-sm" style={{ color: "var(--text-secondary)" }}>
+                    {session.user.email}
+                  </p>
                 </div>
-                <p className="mt-0.5 truncate text-sm" style={{ color: "var(--text-secondary)" }}>
-                  {session.user.email}
-                </p>
-              </div>
-            </div>
-
-            <div
-              className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
-              style={{
-                background: "var(--bg-muted)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                <span style={{ color: "var(--text-secondary)" }}>Email status</span>
-              </div>
-              {session.user.emailVerified ? (
-                <span className="inline-flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Verified
-                </span>
-              ) : (
-                <span className="font-medium text-amber-600 dark:text-amber-400">
-                  Verification pending
-                </span>
-              )}
-            </div>
-
-            <div className="mt-5 flex flex-col gap-2.5">
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={onOpenAdmin}
-                  className="ea-btn-primary w-full px-4"
-                >
-                  Open Admin Dashboard
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-              )}
-
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {passkeysAvailable && (
-                  <button
-                    type="button"
-                    disabled={passkeyBusy || busy}
-                    onClick={() => void handleAddPasskey()}
-                    className="ea-btn-secondary w-full px-4"
-                  >
-                    <Fingerprint className="h-4 w-4" />
-                    {passkeyBusy ? "Registering..." : "Add Passkey"}
-                  </button>
-                )}
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleSignOut()}
-                  className={`ea-btn-secondary w-full px-4 ${!passkeysAvailable ? "sm:col-span-2" : ""}`}
+                  className="ea-btn-secondary hidden min-h-9 px-3 text-[13px] sm:inline-flex"
                 >
                   <LogOut className="h-4 w-4" />
                   Sign out
                 </button>
               </div>
-            </div>
+
+              {isAdmin && (
+                <div className="ea-alert ea-alert-info mt-5 items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <LayoutDashboard
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--brand-accent-text)" }}
+                    />
+                    <span className="truncate font-medium">Admin dashboard</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenAdmin}
+                    className="ea-btn-primary min-h-9 shrink-0 px-3.5 text-[13px]"
+                  >
+                    Open admin
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* Security */}
+            <section className="ea-card overflow-hidden">
+              <h2 className="px-5 pt-5 text-sm font-semibold sm:px-6">Security</h2>
+              <ul className="mt-3">
+                <li
+                  className="flex items-center justify-between gap-3 border-t px-5 py-3.5 sm:px-6"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <Mail className="h-4 w-4 shrink-0" style={{ color: "var(--text-tertiary)" }} />
+                    <span className="text-sm">Email address</span>
+                  </div>
+                  {session.user.emailVerified ? (
+                    <span className="ea-badge ea-badge-success">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Verified
+                    </span>
+                  ) : (
+                    <span className="ea-badge ea-badge-warning">Not verified</span>
+                  )}
+                </li>
+                {passkeysAvailable && (
+                  <li
+                    className="flex items-center justify-between gap-3 border-t px-5 py-3 sm:px-6"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Fingerprint
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--text-tertiary)" }}
+                      />
+                      <span className="text-sm">Passkey</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={passkeyBusy || busy}
+                      onClick={() => void handleAddPasskey()}
+                      className="ea-btn-secondary min-h-8 px-3 text-[13px]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      {passkeyBusy ? "Waiting..." : "Add passkey"}
+                    </button>
+                  </li>
+                )}
+                <li
+                  className="flex items-center justify-between gap-3 border-t px-5 py-3 sm:hidden"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <LogOut className="h-4 w-4 shrink-0" style={{ color: "var(--text-tertiary)" }} />
+                    <span className="text-sm">This device</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSignOut()}
+                    className="ea-btn-secondary min-h-8 px-3 text-[13px]"
+                  >
+                    Sign out
+                  </button>
+                </li>
+              </ul>
+            </section>
 
             <ApiKeysPanel onToast={onToast} />
-          </section>
+          </div>
+          {poweredBy}
         </main>
       </div>
     );
@@ -524,33 +558,33 @@ export function AuthView({
 
   const heading =
     mode === "sign-in"
-      ? `Sign in to ${config.brandName}`
+      ? "Welcome back"
       : mode === "sign-up"
-        ? `Create your account`
+        ? "Create your account"
         : mode === "magic-link"
           ? "Sign in with a magic link"
           : mode === "email-otp"
             ? otpSent
               ? "Check your inbox"
-              : "Sign in with email code"
+              : "Sign in with a code"
             : mode === "reset-password"
               ? "Set a new password"
               : "Reset your password";
 
   const subheading =
     mode === "sign-in"
-      ? "Enter your credentials or continue with a passkey."
+      ? `Sign in to continue to ${config.brandName}.`
       : mode === "sign-up"
-        ? `Get started with ${config.brandName} in seconds.`
+        ? `Get started with ${config.brandName}.`
         : mode === "magic-link"
           ? "We'll email you a one-click sign-in link."
           : mode === "email-otp"
             ? otpSent
-              ? `Enter the 6-digit code sent to ${email}`
-              : "We'll send a one-time 6-digit code to your email."
+              ? `Enter the 6-digit code we sent to ${email}.`
+              : "We'll email you a 6-digit code."
             : mode === "reset-password"
               ? "Choose a strong password for your account."
-              : "Enter your email and we'll send a password reset link.";
+              : "We'll email you a link to reset it.";
 
   const hasSocialOrPasskey =
     mode !== "reset-password" &&
@@ -558,23 +592,42 @@ export function AuthView({
     !(mode === "email-otp" && otpSent) &&
     (config.socialProviders.length > 0 || (passkeysAvailable && mode === "sign-in"));
 
+  const providerList =
+    config.oauthProviders ??
+    config.socialProviders.map((id) => ({
+      id,
+      name: formatProviderName(id),
+      kind: "builtin" as const,
+    }));
+
+  const altMethods = [
+    mode !== "sign-in" && config.passwordLogin && !showSegmentedTabs
+      ? { id: "sign-in" as const, label: "Back to sign in", Icon: ArrowLeft }
+      : null,
+    config.emailOtp && mode !== "email-otp" && mode !== "reset-password"
+      ? { id: "email-otp" as const, label: "Email code", Icon: Hash }
+      : null,
+    config.magicLink && mode !== "magic-link" && mode !== "reset-password"
+      ? { id: "magic-link" as const, label: "Magic link", Icon: Mail }
+      : null,
+  ].filter((m): m is NonNullable<typeof m> => m !== null);
+
   return (
-    <div className="ea-ambient-bg flex min-h-screen flex-col">
+    <div className="ea-ambient-bg flex min-h-[100dvh] flex-col">
       {topBar}
 
-      <main className="mx-auto flex w-full max-w-[428px] flex-1 flex-col justify-center px-4 pb-10 pt-2">
-        <section className="ea-card rounded-2xl p-6 sm:p-8">
+      <main className="mx-auto flex w-full max-w-[420px] flex-1 flex-col justify-center px-4 pb-16 pt-2">
+        <section className="ea-card ea-rise p-6 sm:p-8">
           <div className="mb-6">
-            <h1 className="text-xl font-semibold tracking-tight">{heading}</h1>
-            <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+            <h1 className="text-[22px] font-semibold leading-tight tracking-tight">{heading}</h1>
+            <p className="mt-1.5 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
               {subheading}
             </p>
           </div>
 
           {showSegmentedTabs && (
             <div
-              className="mb-6 grid grid-cols-2 gap-1 rounded-xl p-1"
-              style={{ background: "var(--bg-muted)" }}
+              className="ea-segmented mb-6 grid w-full grid-cols-2"
               role="tablist"
               aria-label="Authentication mode"
             >
@@ -583,33 +636,24 @@ export function AuthView({
                   ["sign-in", "Sign in"],
                   ["sign-up", "Create account"],
                 ] as const
-              ).map(([tabMode, label]) => {
-                const active = mode === tabMode;
-                return (
-                  <button
-                    key={tabMode}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => switchMode(tabMode)}
-                    className="min-h-[42px] rounded-lg text-sm font-medium transition cursor-pointer"
-                    style={{
-                      background: active ? "var(--bg-surface)" : "transparent",
-                      color: active ? "var(--text-primary)" : "var(--text-secondary)",
-                      boxShadow: active ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                    }}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
+              ).map(([tabMode, label]) => (
+                <button
+                  key={tabMode}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === tabMode}
+                  onClick={() => switchMode(tabMode)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           )}
 
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
             {mode === "sign-up" && (
               <div>
-                <label htmlFor="full-name" className="mb-1.5 block text-sm font-medium">
+                <label htmlFor="full-name" className="ea-label">
                   Full name
                 </label>
                 <input
@@ -629,8 +673,8 @@ export function AuthView({
 
             {mode !== "reset-password" && !(mode === "email-otp" && otpSent) && (
               <div>
-                <label htmlFor="email" className="mb-1.5 block text-sm font-medium">
-                  Email address
+                <label htmlFor="email" className="ea-label">
+                  Email
                 </label>
                 <input
                   id="email"
@@ -652,26 +696,21 @@ export function AuthView({
                   className="ea-input"
                 />
                 {discoveredSso && (
-                  <div
-                    className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5"
-                    style={{
-                      background: "color-mix(in srgb, var(--brand-accent) 10%, var(--bg-surface))",
-                      borderColor: "color-mix(in srgb, var(--brand-accent) 35%, var(--border-subtle))",
-                    }}
-                  >
-                    <div className="min-w-0 text-xs">
-                      <p className="font-semibold" style={{ color: "var(--text-primary)" }}>
-                        Enterprise SSO available
-                      </p>
-                      <p className="truncate" style={{ color: "var(--text-secondary)" }}>
-                        Sign in with {discoveredSso.name}
-                      </p>
+                  <div className="ea-alert ea-alert-info ea-rise mt-2.5 items-center justify-between">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Building2
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--brand-accent-text)" }}
+                      />
+                      <span className="truncate text-[13px]">
+                        Your organization uses <strong>{discoveredSso.name}</strong>
+                      </span>
                     </div>
                     <button
                       type="button"
                       disabled={busy || passkeyBusy}
                       onClick={() => void handleSocialSignIn(discoveredSso.id)}
-                      className="ea-btn-primary !min-h-[36px] shrink-0 px-3 text-xs"
+                      className="ea-btn-primary min-h-8 shrink-0 px-3 text-xs"
                     >
                       Continue
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -684,7 +723,7 @@ export function AuthView({
             {mode === "email-otp" && otpSent && (
               <div>
                 <div className="mb-2 flex items-center justify-between">
-                  <label htmlFor="otp-code" className="text-sm font-medium">
+                  <label htmlFor="otp-code" className="ea-label mb-0">
                     Verification code
                   </label>
                   <button
@@ -694,8 +733,7 @@ export function AuthView({
                       setOtpCode("");
                       setMessage(null);
                     }}
-                    className="-my-1.5 inline-flex min-h-[38px] items-center px-1 text-xs font-medium hover:underline cursor-pointer"
-                    style={{ color: "var(--brand-accent-text)" }}
+                    className="ea-link -my-1.5 inline-flex min-h-9 items-center px-1 text-xs"
                   >
                     Change email
                   </button>
@@ -708,15 +746,14 @@ export function AuthView({
             mode === "reset-password" ? (
               <div>
                 <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <label htmlFor="password" className="text-sm font-medium">
+                  <label htmlFor="password" className="ea-label mb-0">
                     {mode === "reset-password" ? "New password" : "Password"}
                   </label>
                   {mode === "sign-in" && (
                     <button
                       type="button"
                       onClick={() => switchMode("forgot")}
-                      className="-my-2 inline-flex min-h-[38px] items-center px-1 text-xs font-medium hover:underline cursor-pointer"
-                      style={{ color: "var(--brand-accent-text)" }}
+                      className="ea-link -my-2 inline-flex min-h-9 items-center px-1 text-xs"
                     >
                       Forgot password?
                     </button>
@@ -730,26 +767,25 @@ export function AuthView({
                     autoComplete={mode === "sign-in" ? "current-password" : "new-password"}
                     minLength={8}
                     enterKeyHint="done"
-                    placeholder="••••••••"
+                    placeholder={mode === "sign-in" ? "Your password" : "At least 8 characters"}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="ea-input pr-12"
+                    className="ea-input pr-11"
                   />
                   <button
                     type="button"
                     aria-label={showPassword ? "Hide password" : "Show password"}
                     onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute inset-y-0 right-1 flex w-10 items-center justify-center rounded-lg opacity-70 transition hover:opacity-100 cursor-pointer"
-                    style={{ color: "var(--text-secondary)" }}
+                    className="ea-icon-btn absolute top-1/2 right-1 h-8 w-8 -translate-y-1/2"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
 
                 {(mode === "sign-up" || mode === "reset-password") && password.length > 0 && (
-                  <div className="mt-2 space-y-1">
-                    <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
+                  <div className="mt-2.5 flex items-center gap-3">
+                    <div className="grid flex-1 grid-cols-4 gap-1" aria-hidden="true">
                       {[1, 2, 3, 4].map((step) => (
                         <span
                           key={step}
@@ -761,15 +797,9 @@ export function AuthView({
                         />
                       ))}
                     </div>
-                    <div
-                      className="flex items-center justify-between text-[11px]"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      <span>Use 8+ characters with mixed case or numbers</span>
-                      <span className="font-medium" style={{ color: strength.color }}>
-                        {strength.label}
-                      </span>
-                    </div>
+                    <span className="w-12 text-right text-xs font-medium" style={{ color: strength.color }}>
+                      {strength.label}
+                    </span>
                   </div>
                 )}
               </div>
@@ -788,19 +818,25 @@ export function AuthView({
             {message && (
               <div
                 role="alert"
-                className={`rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed ${
-                  message.kind === "error"
-                    ? "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
-                    : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                }`}
+                className={`ea-alert ${message.kind === "error" ? "ea-alert-error" : "ea-alert-success"}`}
               >
-                {message.text}
+                {message.kind === "error" ? (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                )}
+                <span>{message.text}</span>
               </div>
             )}
 
-            <button type="submit" disabled={busy || passkeyBusy} className="ea-btn-primary w-full">
+            <button
+              type="submit"
+              disabled={busy || passkeyBusy}
+              className="ea-btn-primary min-h-11 w-full"
+            >
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               {busy
-                ? "Please wait..."
+                ? "Please wait"
                 : mode === "sign-in"
                   ? "Sign in"
                   : mode === "sign-up"
@@ -809,8 +845,8 @@ export function AuthView({
                       ? "Send magic link"
                       : mode === "email-otp"
                         ? otpSent
-                          ? "Verify code & sign in"
-                          : "Send 6-digit code"
+                          ? "Verify and sign in"
+                          : "Send code"
                         : mode === "reset-password"
                           ? "Update password"
                           : "Send reset link"}
@@ -818,50 +854,32 @@ export function AuthView({
           </form>
 
           {hasSocialOrPasskey && (
-            <div className="mt-6 space-y-3">
-              <div
-                className="flex items-center gap-3 text-xs"
-                style={{ color: "var(--text-tertiary)" }}
-              >
-                <span className="h-px flex-1" style={{ background: "var(--border-subtle)" }} />
-                <span>or continue with</span>
-                <span className="h-px flex-1" style={{ background: "var(--border-subtle)" }} />
-              </div>
+            <div className="mt-6 space-y-2.5">
+              <div className="ea-divider">or</div>
 
               {passkeysAvailable && mode === "sign-in" && (
                 <button
                   type="button"
                   disabled={busy || passkeyBusy}
                   onClick={() => void handlePasskeySignIn()}
-                  className="ea-btn-secondary min-h-[44px] w-full px-4"
+                  className="ea-btn-secondary min-h-11 w-full px-4"
                 >
                   <Fingerprint className="h-4 w-4" style={{ color: "var(--brand-accent-text)" }} />
-                  {passkeyBusy ? "Waiting for passkey..." : "Sign in with Passkey"}
+                  {passkeyBusy ? "Waiting for passkey..." : "Sign in with a passkey"}
                 </button>
               )}
 
-              {(config.oauthProviders?.length || config.socialProviders.length) > 0 && (
+              {providerList.length > 0 && (
                 <div
-                  className={`grid gap-2.5 ${
-                    (config.oauthProviders?.length ?? config.socialProviders.length) === 1
-                      ? "grid-cols-1"
-                      : "grid-cols-2"
-                  }`}
+                  className={`grid gap-2.5 ${providerList.length === 1 ? "grid-cols-1" : "grid-cols-2"}`}
                 >
-                  {(
-                    config.oauthProviders ??
-                    config.socialProviders.map((id) => ({
-                      id,
-                      name: formatProviderName(id),
-                      kind: "builtin" as const,
-                    }))
-                  ).map((provider) => (
+                  {providerList.map((provider) => (
                     <button
                       key={provider.id}
                       type="button"
                       disabled={busy || passkeyBusy}
                       onClick={() => void handleSocialSignIn(provider.id)}
-                      className="ea-btn-secondary min-h-[44px] px-3"
+                      className="ea-btn-secondary min-h-11 px-3"
                     >
                       <SocialProviderIcon provider={provider.id} />
                       <span className="truncate">{provider.name}</span>
@@ -872,53 +890,27 @@ export function AuthView({
             </div>
           )}
 
-          {/* Alternative sign-in methods */}
-          <div
-            className="mt-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 border-t pt-4 text-xs"
-            style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-          >
-            {mode !== "sign-in" && config.passwordLogin && (
-              <button
-                type="button"
-                onClick={() => switchMode("sign-in")}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 font-medium transition hover:underline cursor-pointer"
-                style={{ color: "var(--text-primary)" }}
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Password sign in
-              </button>
-            )}
-            {config.emailOtp && mode !== "email-otp" && mode !== "reset-password" && (
-              <button
-                type="button"
-                onClick={() => switchMode("email-otp")}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 font-medium transition hover:underline cursor-pointer"
-                style={{ color: "var(--text-primary)" }}
-              >
-                <Hash className="h-3.5 w-3.5" />
-                Email code
-              </button>
-            )}
-            {config.magicLink && mode !== "magic-link" && mode !== "reset-password" && (
-              <button
-                type="button"
-                onClick={() => switchMode("magic-link")}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2.5 font-medium transition hover:underline cursor-pointer"
-                style={{ color: "var(--text-primary)" }}
-              >
-                <Mail className="h-3.5 w-3.5" />
-                Magic link
-              </button>
-            )}
-          </div>
+          {altMethods.length > 0 && (
+            <div
+              className="mt-6 flex flex-wrap items-center justify-center gap-1 border-t pt-4"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              {altMethods.map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => switchMode(id)}
+                  className="ea-btn-ghost min-h-9 px-3 text-[13px]"
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
 
-        <p
-          className="mt-5 text-center text-xs"
-          style={{ color: "var(--text-tertiary)" }}
-        >
-          Secured by <span className="font-medium">edge-auth</span> on Cloudflare Workers
-        </p>
+        {poweredBy}
       </main>
     </div>
   );

@@ -77,7 +77,7 @@ export function ThemeToggle() {
       onClick={handleToggle}
       aria-label={resolved === "dark" ? "Switch to light theme" : "Switch to dark theme"}
       title={resolved === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-      className="ea-btn-secondary h-10 w-10 !min-h-0 px-0"
+      className="ea-icon-btn"
     >
       {resolved === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
     </button>

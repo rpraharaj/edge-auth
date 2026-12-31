@@ -30,7 +30,11 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
       if (!bounded.ok) {
         return c.json({ error: "EDGE_AUTH_PAYLOAD_TOO_LARGE" }, 413);
       }
-      const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
+      const ip = getClientIp(c.req.raw, {
+        isDev: !config.isProduction,
+        trustedProxyIpHeader: config.trustedProxyIpHeader,
+        trustedProxyHops: config.trustedProxyHops,
+      });
       const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `apikeys:${ip}`);
       if (!rl.allowed) {
         return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, { "Retry-After": "60" });

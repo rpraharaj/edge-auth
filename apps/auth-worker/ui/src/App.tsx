@@ -95,6 +95,18 @@ export function App() {
     );
   }
 
+  // Headless mode: Static Assets may still serve this bundle (they run before the Worker),
+  // so the UI itself honors HOSTED_UI_ENABLED="false" and renders nothing interactive.
+  if (!config.hostedUiEnabled) {
+    return (
+      <main className="ea-ambient-bg mx-auto flex min-h-screen max-w-md items-center justify-center p-6">
+        <div role="status" className="ea-card w-full rounded-2xl p-5 text-sm">
+          The hosted sign-in interface is disabled for this deployment.
+        </div>
+      </main>
+    );
+  }
+
   return (
     <>
       {view === "admin" && session?.user.role === "admin" ? (

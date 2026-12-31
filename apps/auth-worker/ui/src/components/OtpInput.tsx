@@ -84,7 +84,7 @@ export function OtpInput({ value, onChange, length = 6, disabled = false }: OtpI
           onChange={(e) => updateDigit(idx, e.target.value)}
           onKeyDown={(e) => handleKeyDown(idx, e)}
           onPaste={handlePaste}
-          className="ea-input h-12 px-0 text-center font-mono text-lg font-semibold"
+          className="ea-input h-13 px-0 text-center font-mono text-xl font-semibold tabular-nums"
         />
       ))}
     </div>

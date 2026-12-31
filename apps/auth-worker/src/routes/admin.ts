@@ -51,7 +51,11 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
       if (!bounded.ok) {
         return c.json({ error: "EDGE_AUTH_PAYLOAD_TOO_LARGE" }, 413);
       }
-      const ip = getClientIp(c.req.raw, { isDev: !config.isProduction });
+      const ip = getClientIp(c.req.raw, {
+        isDev: !config.isProduction,
+        trustedProxyIpHeader: config.trustedProxyIpHeader,
+        trustedProxyHops: config.trustedProxyHops,
+      });
       const rl = await checkEdgeRateLimit(c.env.AUTH_RATE_LIMITER, `admin:${ip}`);
       if (!rl.allowed) {
         return c.json({ error: "EDGE_AUTH_RATE_LIMITED" }, 429, { "Retry-After": "60" });
@@ -114,6 +118,15 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
             ? "Active in local Dev Inbox"
             : "Configure Cloudflare Email Service, RESEND_API_KEY, or EMAIL_WEBHOOK_URL + EMAIL_FROM",
         envVars: ["EMAIL_FROM", "EMAIL_REPLY_TO", "RESEND_API_KEY", "EMAIL_WEBHOOK_URL"],
+      },
+      {
+        id: "anonymous",
+        name: "Anonymous Guests",
+        enabled: config.anonymousLogin,
+        note: config.anonymousLogin
+          ? "Active · Turnstile action 'anonymous' · 5/min/IP · writes a D1 user row per guest"
+          : "Optional guest sessions (set ANONYMOUS_LOGIN=true)",
+        envVars: ["ANONYMOUS_LOGIN"],
       },
       {
         id: "organizations",

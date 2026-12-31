@@ -55,7 +55,7 @@ export function ConfirmDialog({
       className="ea-dialog"
     >
       <div className="p-6">
-        <h1 id={titleId} className="text-base font-semibold tracking-tight">
+        <h1 id={titleId} className="text-[17px] font-semibold tracking-tight">
           {title}
         </h1>
         <p id={descId} className="mt-2 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
@@ -78,8 +78,8 @@ export function ConfirmDialog({
             onClick={() => void onConfirm()}
             className={
               tone === "danger"
-                ? "inline-flex min-h-[42px] items-center justify-center rounded-[10px] bg-red-600 px-4 text-sm font-semibold text-white transition hover:bg-red-500 disabled:opacity-55 cursor-pointer"
-                : "ea-btn-primary px-4 text-sm"
+                ? "ea-btn-danger px-4"
+                : "ea-btn-primary px-4"
             }
           >
             {busy ? "Working..." : confirmLabel}

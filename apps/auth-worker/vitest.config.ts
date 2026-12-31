@@ -7,6 +7,10 @@ export default defineConfig(async () => {
   const migrations = await readD1Migrations(migrationsPath);
 
   return {
+    // Build-time dev guard (gate 1 of the `/__dev/*` triple-gate); production bundles never set it
+    define: {
+      __EDGE_AUTH_DEV_BUILD__: "true",
+    },
     plugins: [
       cloudflareTest({
         wrangler: {

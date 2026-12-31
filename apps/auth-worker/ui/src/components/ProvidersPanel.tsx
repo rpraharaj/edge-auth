@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, Search, Terminal } from "lucide-react";
+import { Check, ChevronDown, Copy, ExternalLink, Search, Terminal } from "lucide-react";
 import { useMemo, useState } from "react";
 import { SocialProviderIcon } from "./SocialIcons.js";
 
@@ -39,6 +39,7 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
   const [filter, setFilter] = useState<CategoryFilter>("all");
   const [query, setQuery] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const activeCount = useMemo(
     () => catalog.providers.filter((p) => p.enabled).length,
@@ -47,7 +48,8 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return catalog.providers.filter((p) => {
+    const sorted = [...catalog.providers].sort((a, b) => Number(b.enabled) - Number(a.enabled));
+    return sorted.filter((p) => {
       if (filter === "active" && !p.enabled) return false;
       if (filter !== "all" && filter !== "active" && p.category !== filter) return false;
       if (!q) return true;
@@ -82,270 +84,224 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
   );
 
   return (
-    <section className="space-y-6">
+    <section className="ea-rise space-y-8">
       {/* Built-in Core Auth Methods */}
       <div>
-        <h2 className="mb-3 text-sm font-semibold tracking-tight">Core Authentication Methods</h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {catalog.methods.map((method) => (
-            <article key={method.id} className="ea-card rounded-2xl p-4">
+        <h2 className="mb-3 text-sm font-semibold">Sign-in methods</h2>
+        <div className="ea-card overflow-hidden">
+        <ul className="-mb-px grid sm:grid-cols-2">
+          {catalog.methods.map((method, idx) => (
+            <li
+              key={method.id}
+              className={`flex flex-col gap-2 border-b p-4 sm:p-5 ${idx % 2 === 0 ? "sm:border-r" : ""}`}
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">{method.name}</h3>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                    method.enabled
-                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                      : "bg-zinc-500/15 text-zinc-600 dark:text-zinc-400"
-                  }`}
-                >
-                  {method.enabled ? "Active" : "Optional"}
+                <h3 className="text-sm font-medium">{method.name}</h3>
+                <span className={`ea-badge ${method.enabled ? "ea-badge-success" : ""}`}>
+                  {method.enabled ? "On" : "Off"}
                 </span>
               </div>
-              <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                {method.note}
-              </p>
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <p className="ea-hint">{method.note}</p>
+              <div className="mt-auto flex flex-wrap gap-1 pt-1">
                 {method.envVars.map((envVar) => (
-                  <code
-                    key={envVar}
-                    className="rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
-                    style={{
-                      background: "var(--bg-muted)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-secondary)",
-                    }}
-                  >
+                  <code key={envVar} className="ea-chip">
                     {envVar}
                   </code>
                 ))}
               </div>
-            </article>
+            </li>
           ))}
+        </ul>
         </div>
       </div>
 
       {/* Zero-Code OAuth Providers Catalog */}
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold tracking-tight">
-              Social & Enterprise OAuth Providers
-            </h2>
-            <p className="mt-0.5 text-xs" style={{ color: "var(--text-secondary)" }}>
-              Zero-code activation — set the two Wrangler secrets (or run{" "}
-              <code className="font-mono">pnpm setup:provider</code>) and the login button appears
-              automatically.
+            <h2 className="text-sm font-semibold">Social and enterprise providers</h2>
+            <p className="ea-hint mt-0.5">
+              Set two secrets or run <code className="font-mono">pnpm setup:provider</code>. The button
+              appears on the sign-in page automatically.
             </p>
           </div>
-          <span
-            className="rounded-full px-2.5 py-1 font-mono text-xs font-semibold"
-            style={{
-              background: "var(--bg-muted)",
-              color: "var(--brand-accent-text)",
-            }}
-          >
-            {activeCount} / {catalog.providers.length} active
+          <span className="ea-badge tabular-nums">
+            {activeCount} of {catalog.providers.length} on
           </span>
         </div>
 
-        {/* Search + Category Pills */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative flex-1">
             <Search
-              className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2"
+              className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
               style={{ color: "var(--text-tertiary)" }}
             />
             <input
               type="search"
               aria-label="Filter OAuth providers"
-              placeholder="Search providers (Google, GitHub, Slack, Okta...)"
+              placeholder="Search providers"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="ea-input pl-10"
+              className="ea-input min-h-10 pl-9 text-sm"
             />
           </div>
-          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          <div className="ea-segmented max-w-full overflow-x-auto" role="group" aria-label="Provider category">
             {(
               [
                 ["all", "All"],
-                ["active", "Active"],
+                ["active", "On"],
                 ["popular", "Popular"],
                 ["developer", "Developer"],
                 ["enterprise", "Enterprise"],
                 ["social", "Social"],
               ] as const
-            ).map(([id, label]) => {
-              const selected = filter === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setFilter(id)}
-                  className="min-h-[38px] shrink-0 rounded-xl border px-3 text-xs font-medium transition cursor-pointer"
-                  style={{
-                    background: selected ? "var(--brand-accent)" : "var(--bg-surface)",
-                    color: selected ? "var(--brand-ink)" : "var(--text-primary)",
-                    borderColor: selected ? "var(--brand-accent)" : "var(--border-subtle)",
-                  }}
-                >
-                  {label}
-                </button>
-              );
-            })}
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={filter === id}
+                onClick={() => setFilter(id)}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Provider Cards Grid */}
-        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-          {filtered.map((provider) => {
-            const cliCmd =
-              provider.kind === "builtin"
-                ? `pnpm setup:provider --provider ${provider.id}`
-                : `npx wrangler secret put CUSTOM_OAUTH_PROVIDERS`;
-            const cbKey = `cb-${provider.id}`;
-            const cmdKey = `cmd-${provider.id}`;
+        {filtered.length === 0 ? (
+          <div className="ea-card px-6 py-10 text-center text-sm" style={{ color: "var(--text-secondary)" }}>
+            No providers match.
+          </div>
+        ) : (
+          <ul className="ea-card overflow-hidden">
+            {filtered.map((provider) => {
+              const cliCmd =
+                provider.kind === "builtin"
+                  ? `pnpm setup:provider --provider ${provider.id}`
+                  : `npx wrangler secret put CUSTOM_OAUTH_PROVIDERS`;
+              const cbKey = `cb-${provider.id}`;
+              const cmdKey = `cmd-${provider.id}`;
+              const expanded = expandedId === provider.id;
+              const panelId = `provider-panel-${provider.id}`;
 
-            return (
-              <article key={provider.id} className="ea-card flex flex-col justify-between rounded-2xl p-4">
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <div
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
-                        style={{
-                          background: "var(--bg-muted)",
-                          borderColor: "var(--border-subtle)",
-                        }}
-                      >
-                        <SocialProviderIcon provider={provider.id} />
+              return (
+                <li
+                  key={provider.id}
+                  className="border-b last:border-b-0"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div className="flex items-center gap-3 px-4 py-3 sm:px-5">
+                    <span
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
+                      style={{ background: "var(--bg-muted)", boxShadow: "inset 0 0 0 1px var(--border-subtle)" }}
+                    >
+                      <SocialProviderIcon provider={provider.id} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium">{provider.name}</div>
+                      <div className="truncate font-mono text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                        {provider.id}
                       </div>
-                      <div>
-                        <h3 className="text-sm font-semibold leading-tight">{provider.name}</h3>
-                        <span
-                          className="font-mono text-[11px]"
-                          style={{ color: "var(--text-tertiary)" }}
-                        >
-                          {provider.id}
+                    </div>
+                    <span className={`ea-badge ${provider.enabled ? "ea-badge-success" : ""}`}>
+                      {provider.enabled ? "On" : "Off"}
+                    </span>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      aria-controls={panelId}
+                      onClick={() => setExpandedId(expanded ? null : provider.id)}
+                      className="ea-btn-ghost min-h-8 shrink-0 px-2.5 text-[13px]"
+                    >
+                      Setup
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${expanded ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                  </div>
+
+                  {expanded && (
+                    <div
+                      id={panelId}
+                      className="ea-rise space-y-3 px-4 pb-4 sm:px-5 sm:pl-[68px]"
+                    >
+                      <p className="ea-hint">{provider.setupNote}</p>
+
+                      <div
+                        className="flex items-center gap-2 rounded-[10px] py-1.5 pr-1.5 pl-3"
+                        style={{ background: "var(--bg-muted)", boxShadow: "inset 0 0 0 1px var(--border-subtle)" }}
+                      >
+                        <span className="shrink-0 text-xs" style={{ color: "var(--text-tertiary)" }}>
+                          Callback
                         </span>
+                        <code className="min-w-0 flex-1 truncate font-mono text-xs">{provider.callbackUrl}</code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(cbKey, provider.callbackUrl, `${provider.name} callback URL`)
+                          }
+                          className="ea-btn-secondary min-h-7 shrink-0 px-2.5 text-xs"
+                        >
+                          {copiedId === cbKey ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          {copiedId === cbKey ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap gap-1">
+                          {provider.envVars.map((envVar) => (
+                            <code key={envVar} className="ea-chip">
+                              {envVar}
+                            </code>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {provider.consoleUrl && (
+                            <a
+                              href={provider.consoleUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="ea-btn-ghost min-h-8 px-2.5 text-xs"
+                            >
+                              Open console
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void copyText(cmdKey, cliCmd, "CLI setup command")}
+                            className="ea-btn-ghost min-h-8 px-2.5 text-xs"
+                          >
+                            <Terminal className="h-3.5 w-3.5" />
+                            {copiedId === cmdKey ? "Copied" : "Copy CLI"}
+                          </button>
+                        </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      {provider.consoleUrl && (
-                        <a
-                          href={provider.consoleUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-medium hover:underline"
-                          style={{ color: "var(--brand-accent-text)" }}
-                        >
-                          Console
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          provider.enabled
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
-                            : "bg-zinc-500/15 text-zinc-600 dark:text-zinc-400"
-                        }`}
-                      >
-                        {provider.enabled ? "Active" : "Off"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <p
-                    className="mt-2.5 text-xs leading-relaxed"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    {provider.setupNote}
-                  </p>
-                </div>
-
-                <div className="mt-3.5 space-y-2">
-                  {/* Exact Copyable Callback URL */}
-                  <div
-                    className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
-                    style={{
-                      background: "var(--bg-muted)",
-                      borderColor: "var(--border-subtle)",
-                    }}
-                  >
-                    <div className="min-w-0">
-                      <div
-                        className="text-[10px] font-semibold uppercase tracking-wider"
-                        style={{ color: "var(--text-tertiary)" }}
-                      >
-                        Callback URL
-                      </div>
-                      <code className="block truncate font-mono text-[11px]">
-                        {provider.callbackUrl}
-                      </code>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyText(cbKey, provider.callbackUrl, `${provider.name} Callback URL`)
-                      }
-                      className="ea-btn-secondary h-8 !min-h-0 shrink-0 px-2.5 text-xs"
-                    >
-                      {copiedId === cbKey ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                      Copy
-                    </button>
-                  </div>
-
-                  {/* Env Vars & CLI Command */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <div className="flex flex-wrap gap-1">
-                      {provider.envVars.slice(0, 2).map((envVar) => (
-                        <code
-                          key={envVar}
-                          className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
-                          style={{
-                            background: "var(--bg-surface)",
-                            borderColor: "var(--border-subtle)",
-                            color: "var(--text-secondary)",
-                          }}
-                        >
-                          {envVar}
-                        </code>
-                      ))}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void copyText(cmdKey, cliCmd, "CLI setup command")}
-                      className="inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2 font-mono text-[11px] hover:underline cursor-pointer"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      <Terminal className="h-3 w-3" />
-                      {copiedId === cmdKey ? "Copied!" : "Copy CLI"}
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </div>
 
       {/* Custom OIDC / Enterprise SSO Card */}
-      <div className="ea-card overflow-hidden rounded-2xl">
-        <div
-          className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
-          style={{ borderColor: "var(--border-subtle)" }}
-        >
-          <div>
-            <h3 className="text-sm font-semibold tracking-tight">
-              Extend with Any Custom OIDC / OAuth 2.0 Provider (Zero Code)
-            </h3>
-            <p className="mt-0.5 text-xs leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-              Connect Okta, Auth0, Keycloak, Authentik, AWS Cognito, or internal corporate SSO via{" "}
-              <code className="font-mono">CUSTOM_OAUTH_PROVIDERS</code>. Callback URL is{" "}
-              <code className="font-mono">{catalog.baseUrl}/api/auth/callback/&lt;providerId&gt;</code>.
+      <div className="ea-card overflow-hidden">
+        <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-start sm:justify-between sm:p-6">
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold">Custom OIDC or OAuth 2.0</h3>
+            <p className="ea-hint mt-0.5">
+              Okta, Auth0, Keycloak, Cognito or your own IdP via{" "}
+              <code className="font-mono">CUSTOM_OAUTH_PROVIDERS</code>. Callback:{" "}
+              <code className="font-mono break-all">
+                {catalog.baseUrl}/api/auth/callback/&lt;providerId&gt;
+              </code>
             </p>
           </div>
           <button
@@ -353,7 +309,7 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
             onClick={() =>
               void copyText("custom-oidc", customOidcExample, "Custom OIDC JSON template")
             }
-            className="ea-btn-secondary min-h-[38px] shrink-0 px-3 text-xs"
+            className="ea-btn-secondary min-h-9 shrink-0 px-3 text-[13px]"
           >
             {copiedId === "custom-oidc" ? (
               <Check className="h-3.5 w-3.5 text-emerald-500" />
@@ -363,9 +319,15 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
             {copiedId === "custom-oidc" ? "Copied" : "Copy JSON"}
           </button>
         </div>
-        <pre className="overflow-x-auto bg-[#0d0e12] p-4 font-mono text-xs leading-relaxed text-zinc-100">
-          <code>{`# Save via Wrangler secret (or run: pnpm setup:provider --provider custom-oidc)\nnpx wrangler secret put CUSTOM_OAUTH_PROVIDERS\n\n# Paste JSON array:\n${customOidcExample}`}</code>
-        </pre>
+        <details className="group px-5 pb-5 sm:px-6 sm:pb-6">
+          <summary className="ea-btn-ghost -ml-2.5 min-h-8 w-fit cursor-pointer list-none px-2.5 text-[13px] [&::-webkit-details-marker]:hidden">
+            <ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+            Show template
+          </summary>
+          <pre className="ea-code mt-2 overflow-x-auto p-4">
+            <code>{`# Save as a Wrangler secret (or run: pnpm setup:provider --provider custom-oidc)\nnpx wrangler secret put CUSTOM_OAUTH_PROVIDERS\n\n# Paste a JSON array:\n${customOidcExample}`}</code>
+          </pre>
+        </details>
       </div>
     </section>
   );

@@ -2,6 +2,8 @@ import { applyD1Migrations, createExecutionContext, env, SELF } from "cloudflare
 import { beforeAll, describe, expect, it } from "vitest";
 import worker, { EdgeAuthService } from "../src/index.js";
 import type { EdgeAuthEnv } from "../src/env.js";
+import { createCustomProviderProfileMapper } from "../src/providers.js";
+import { runDoctor } from "../src/rpc.js";
 
 const testEnv = env as EdgeAuthEnv & {
   TEST_MIGRATIONS: Parameters<typeof applyD1Migrations>[1];
@@ -303,10 +305,14 @@ describe("edge-auth Worker runtime & security invariants", () => {
     // RPC mintWsTicket & verifyWsTicket enforces audience binding
     const wsTicket = await rpc.mintWsTicket({ cookie: sessionCookie }, "chat-room-1");
     expect(wsTicket?.ticket).toBeTruthy();
-    const wsIdentity = await rpc.verifyWsTicket(wsTicket!.ticket, "chat-room-1");
-    expect(wsIdentity?.userId).toBe(userId);
     const wrongAud = await rpc.verifyWsTicket(wsTicket!.ticket, "chat-room-2");
     expect(wrongAud).toBeNull();
+    // A wrong-audience attempt must not burn the ticket; the first correct use succeeds...
+    const wsIdentity = await rpc.verifyWsTicket(wsTicket!.ticket, "chat-room-1");
+    expect(wsIdentity?.userId).toBe(userId);
+    // ...and every replay after that is rejected (single-use jti)
+    const replayed = await rpc.verifyWsTicket(wsTicket!.ticket, "chat-room-1");
+    expect(replayed).toBeNull();
 
     // 10. Banning a user immediately disables their API keys and blocks RPC verifyApiKey
     const invitedUserApiKey = await SELF.fetch("http://localhost:8787/api/edge-auth/api-keys", {
@@ -693,5 +699,121 @@ describe("edge-auth Worker runtime & security invariants", () => {
     const inboxData = (await inboxRes.json()) as { email: { kind: string; subject: string } };
     expect(inboxData.email.kind).toBe("org-invite");
     expect(inboxData.email.subject).toContain("Acme Corp");
+  });
+
+  it("serves magic links on Better Auth's real /sign-in/magic-link path and Turnstile-protects it", async () => {
+    const sendRes = await SELF.fetch("http://localhost:8787/api/auth/sign-in/magic-link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+      body: JSON.stringify({ email: "magic@example.com", callbackURL: "http://localhost:8787" }),
+    });
+    expect(sendRes.status).toBe(200);
+
+    const inbox = await SELF.fetch("http://localhost:8787/__dev/emails/latest?to=magic@example.com");
+    expect(inbox.status).toBe(200);
+    const inboxBody = (await inbox.json()) as { email: { kind: string; url: string | null } };
+    expect(inboxBody.email.kind).toBe("magic-link");
+    expect(inboxBody.email.url).toContain("/api/auth/magic-link/verify");
+
+    const turnstileEnv = {
+      ...testEnv,
+      EDGE_AUTH_DEV_MODE: "false",
+      BETTER_AUTH_URL: "https://auth.example.com",
+      TURNSTILE_SITE_KEY: "0x4AAAAAAA_sitekey",
+      TURNSTILE_SECRET: "0x4AAAAAAA_secret",
+      TURNSTILE_HOSTNAMES: "auth.example.com",
+    };
+    const botRes = await worker.fetch(
+      new Request("https://auth.example.com/api/auth/sign-in/magic-link/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://auth.example.com" },
+        body: JSON.stringify({ email: "victim@example.com" }),
+      }),
+      turnstileEnv,
+      createExecutionContext(),
+    );
+    expect(botRes.status).toBe(403);
+    expect(await botRes.json()).toEqual({ error: "EDGE_AUTH_TURNSTILE_FAILED" });
+  });
+
+  it("keeps anonymous sign-in opt-in and reserves the guest email domain for real guests only", async () => {
+    // Default: endpoint is not mounted (no unauthenticated D1 user-row writes)
+    const disabled = await SELF.fetch("http://localhost:8787/api/auth/sign-in/anonymous", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+      body: "{}",
+    });
+    expect(disabled.status).toBe(404);
+
+    const guestEnv = {
+      ...testEnv,
+      ANONYMOUS_LOGIN: "true",
+      ALLOWED_EMAIL_DOMAINS: "example.com",
+    };
+
+    // Opt-in guests work even with an email-domain allowlist...
+    const guestRes = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/sign-in/anonymous", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+        body: "{}",
+      }),
+      guestEnv,
+      createExecutionContext(),
+    );
+    expect(guestRes.status).toBe(200);
+    const guestBody = (await guestRes.json()) as { user: { email: string } };
+    expect(guestBody.user.email.endsWith("@anonymous.invalid")).toBe(true);
+
+    // ...but a real sign-up can never borrow the guest domain to bypass the allowlist
+    for (const env of [guestEnv, testEnv]) {
+      const sneaky = await worker.fetch(
+        new Request("http://localhost:8787/api/auth/sign-up/email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+          body: JSON.stringify({
+            name: "Sneaky",
+            email: "sneaky@anonymous.invalid",
+            password: "SneakyPassword123!",
+          }),
+        }),
+        env,
+        createExecutionContext(),
+      );
+      expect(sneaky.status).not.toBe(200);
+    }
+    const sneakyRow = await testEnv.DB.prepare(`SELECT "id" FROM "user" WHERE "email" = ?`)
+      .bind("sneaky@anonymous.invalid")
+      .first();
+    expect(sneakyRow).toBeNull();
+  });
+
+  it("doctor accepts BETTER_AUTH_SECRETS-only configs and custom IdPs are authoritative only for their domains", async () => {
+    const report = await runDoctor(
+      {
+        ...testEnv,
+        BETTER_AUTH_SECRET: "",
+        BETTER_AUTH_SECRETS: "1:rotated-only-secret-with-at-least-32-characters",
+      },
+      new Request("http://localhost:8787/api/edge-auth/doctor"),
+    );
+    expect(report.checks.find((c) => c.check === "better_auth_secret")?.status).toBe("pass");
+
+    const scoped = createCustomProviderProfileMapper({ domains: ["acme.com"] });
+    expect(scoped({ email: "alice@acme.com", emailVerified: true })).toEqual({});
+    expect(scoped({ email: "founder@example.com", emailVerified: true })).toEqual({
+      emailVerified: false,
+    });
+    expect(scoped({ email: "alice@acme.com.evil.io", emailVerified: true })).toEqual({
+      emailVerified: false,
+    });
+
+    const unscoped = createCustomProviderProfileMapper({});
+    expect(unscoped({ email: "founder@example.com", emailVerified: true })).toEqual({
+      emailVerified: false,
+    });
+
+    const optedIn = createCustomProviderProfileMapper({ trustEmailVerified: true });
+    expect(optedIn({ email: "anyone@anywhere.io", emailVerified: true })).toEqual({});
   });
 });

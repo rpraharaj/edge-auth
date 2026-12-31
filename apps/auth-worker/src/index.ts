@@ -25,8 +25,10 @@ const TURNSTILE_ACTION_BY_PATH: Record<string, string> = {
   "/api/auth/sign-up/email": "signup",
   "/api/auth/sign-in/email": "login",
   "/api/auth/request-password-reset": "reset-password",
-  "/api/auth/magic-link/send": "magic-link",
+  "/api/auth/sign-in/magic-link": "magic-link",
   "/api/auth/email-otp/send-verification-otp": "email-otp",
+  // Only mounted when ANONYMOUS_LOGIN="true"; every call writes a user + session row to D1
+  "/api/auth/sign-in/anonymous": "anonymous",
 };
 
 const app = new Hono<{ Bindings: EdgeAuthEnv }>();
@@ -100,6 +102,7 @@ app.get("/api/edge-auth/config", (c) => {
       hostedUiEnabled: config.hostedUiEnabled,
       passwordLogin: config.passwordLogin,
       allowSignup: config.allowSignup,
+      anonymousLogin: config.anonymousLogin,
       organizationsEnabled: config.organizationsEnabled,
       socialProviders: config.oauthProviders.map((p) => p.id),
       oauthProviders: config.oauthProviders,
@@ -266,7 +269,9 @@ app.all("*", async (c) => {
   }
 
   if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
+    // Re-wrap so the hardening middleware can set headers (fetched responses are immutable)
+    const assetRes = await c.env.ASSETS.fetch(c.req.raw);
+    return new Response(assetRes.body, assetRes);
   }
   return c.json({ error: "Not found" }, 404);
 });

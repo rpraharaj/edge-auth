@@ -17,7 +17,7 @@ This threat model defines the assets, trust boundaries, attacker capabilities, a
 | **Static Assets vs. Worker** | Worker (`run_worker_first`) | Public CDN requests | `/api/*`, `/.well-known/*`, `/llms.txt`, `/__dev/*` always execute Worker first; static UI contains zero secrets |
 | **Private Service Binding RPC** | Explicitly bound consumer Workers in the same Cloudflare account | Public internet | Exposed exclusively via named `EdgeAuthService extends WorkerEntrypoint`; never routed through `fetch()` |
 | **Admin Surface** | Verified `role === "admin"` session | Anonymous & non-admin users | Strict session + `role === "admin"` gate on every `/api/edge-auth/admin/*` and `/api/edge-auth/doctor` route; `ADMIN_EMAILS` requires `emailVerified === true` |
-| **Dev-Only Routes (`/__dev/*`)** | Local `wrangler dev` on loopback | Any deployed Worker (`*.workers.dev` or custom domain) | Triple-gated: build-time guard + `EDGE_AUTH_DEV_MODE === "true"` + strict loopback hostname check (`localhost` / `127.0.0.1`) |
+| **Dev-Only Routes (`/__dev/*`)** | Local `wrangler dev` on loopback | Any deployed Worker (`*.workers.dev` or custom domain) | Triple-gated: build-time guard (`__EDGE_AUTH_DEV_BUILD__`, defined only by `pnpm dev` / Vitest; never by `wrangler deploy` or `build:workerd`) + `EDGE_AUTH_DEV_MODE === "true"` + strict loopback hostname check (`localhost` / `127.0.0.1`) |
 | **Outbound Webhooks & Email** | Admin-configured HTTPS endpoints / Cloudflare bindings | User-controlled input | Never accept user-supplied webhook URLs; sign with HMAC-SHA256 + timestamp; enforce `AbortSignal.timeout` inside `ctx.waitUntil()` |
 
 ## 3. Non-Negotiable Security Invariants
@@ -36,3 +36,6 @@ Every invariant must be enforced **at the sink** where data is used—never rely
 10. **Zero Floating Promises:** Every background email, webhook, or audit write is either `await`ed or passed to `ctx.waitUntil(...)` (never destructured).
 11. **Parameterized SQL Only:** All D1 and optional Durable Object SQL queries use bound parameters (`?`), never string interpolation.
 12. **Redacted Audit Logging:** Structured JSON logs must never include passwords, session cookies, raw API keys, OTPs, magic-link URLs, or secrets.
+13. **Scoped IdP Email Authority:** A custom OIDC / OAuth provider's `email_verified` claim is honored only for emails inside its declared `domains` (or with explicit per-provider `trustEmailVerified: true`). Otherwise the user is unverified, so implicit account linking and `ADMIN_EMAILS` promotion are impossible.
+14. **Single-Use WebSocket Tickets:** Every `mintWsTicket` `jti` is persisted and atomically consumed by the first successful `verifyWsTicket`; replays fail.
+15. **Reserved Guest Domain & Opt-In Guests:** Anonymous sign-in is off unless `ANONYMOUS_LOGIN="true"` (it writes D1 rows without credentials). Only anonymous-plugin users may hold `@anonymous.invalid` emails.

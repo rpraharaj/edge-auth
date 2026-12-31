@@ -15,6 +15,27 @@ import {
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
+/**
+ * Reserved email domain for Better Auth anonymous (guest) users.
+ * `.invalid` is reserved by RFC 6761, so no real mailbox can ever exist here.
+ * Non-anonymous users are never allowed to register or switch to this domain.
+ */
+export const GUEST_EMAIL_DOMAIN = "anonymous.invalid";
+
+export function isGuestEmail(email: string): boolean {
+  return email.trim().toLowerCase().endsWith(`@${GUEST_EMAIL_DOMAIN}`);
+}
+
+/**
+ * Gate 1 of the dev triple-gate: a compile-time constant injected ONLY by local dev tooling
+ * (`pnpm dev` -> `wrangler dev --define __EDGE_AUTH_DEV_BUILD__:true`, and the Vitest config).
+ * `wrangler deploy`, the Deploy button, and `pnpm build:workerd` never define it, so deployed
+ * bundles have dev routes compiled off even if `EDGE_AUTH_DEV_MODE` is set by mistake.
+ */
+export function isDevBuild(): boolean {
+  return typeof __EDGE_AUTH_DEV_BUILD__ !== "undefined" && __EDGE_AUTH_DEV_BUILD__ === true;
+}
+
 export interface RotatedSecretEntry {
   version: number;
   value: string;
@@ -40,6 +61,7 @@ export interface ResolvedEdgeAuthConfig {
   cookieDomainIgnoredPsl: boolean;
   adminEmails: Set<string>;
   allowSignup: boolean;
+  anonymousLogin: boolean;
   allowedEmailDomains: Set<string>;
   passwordLogin: boolean;
   passwordHasher: "pbkdf2" | "scrypt";
@@ -130,11 +152,16 @@ export function isLoopbackHostname(hostname: string): boolean {
 
 /**
  * Triple-gate invariant for `/__dev/*` routes and dev email inbox:
- * 1. Env explicitly sets `EDGE_AUTH_DEV_MODE === "true"`
- * 2. Configured `BETTER_AUTH_URL` (if set) is strictly loopback
- * 3. Incoming request hostname is strictly `localhost` or `127.0.0.1` (never `*.workers.dev` or custom domains)
+ * 1. Build-time guard: bundle was built by local dev tooling (`isDevBuild()`)
+ * 2. Env explicitly sets `EDGE_AUTH_DEV_MODE === "true"`
+ * 3. Configured `BETTER_AUTH_URL` (if set) AND the incoming request hostname are strictly
+ *    loopback (`localhost` / `127.0.0.1` / `::1`), never `*.workers.dev` or custom domains
  */
 export function isTripleGatedDevAllowed(env: EdgeAuthEnv, request?: Request): boolean {
+  if (!isDevBuild()) {
+    return false;
+  }
+
   if (env.EDGE_AUTH_DEV_MODE?.trim().toLowerCase() !== "true") {
     return false;
   }
@@ -287,6 +314,8 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     cookieDomainIgnoredPsl,
     adminEmails: parseCsvSet(env.ADMIN_EMAILS),
     allowSignup: parseBool(env.ALLOW_SIGNUP, true),
+    // Opt-in: each anonymous sign-in writes a user + session row to D1 (wallet-DoS surface)
+    anonymousLogin: parseBool(env.ANONYMOUS_LOGIN, false),
     allowedEmailDomains: parseCsvSet(env.ALLOWED_EMAIL_DOMAINS),
     passwordLogin: parseBool(env.PASSWORD_LOGIN, true),
     passwordHasher,

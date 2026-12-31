@@ -72,7 +72,7 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
       }
       setCreatedKey(data.key);
       setName("");
-      onToast?.("success", "Scoped API key created. Copy it now—it will not be shown again.");
+      onToast?.("success", "API key created. Copy it now, it will not be shown again.");
       await loadKeys();
     } finally {
       setBusy(false);
@@ -111,46 +111,33 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
   };
 
   return (
-    <section
-      className="mt-6 border-t pt-6"
-      style={{ borderColor: "var(--border-subtle)" }}
-    >
-      <div className="mb-4 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Key className="h-4 w-4" style={{ color: "var(--brand-accent)" }} />
-          <h2 className="text-sm font-semibold tracking-tight">Agent & M2M API Keys</h2>
+    <section className="ea-card overflow-hidden">
+      <div className="flex items-start justify-between gap-3 px-5 pt-5 sm:px-6">
+        <div>
+          <h2 className="text-sm font-semibold">API keys</h2>
+          <p className="ea-hint mt-0.5">Scoped keys for scripts, CI and AI agents.</p>
         </div>
-        <span className="text-xs" style={{ color: "var(--text-tertiary)" }}>
-          {keys.length} active
-        </span>
+        <span className="ea-badge tabular-nums">{keys.length} active</span>
       </div>
 
-      <form onSubmit={(e) => void handleCreate(e)} className="space-y-3">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <form onSubmit={(e) => void handleCreate(e)} className="space-y-3 px-5 pt-4 pb-5 sm:px-6">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_1fr_96px]">
           <div>
-            <label
-              htmlFor="api-key-name"
-              className="mb-1.5 block text-xs font-medium"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              Key label
+            <label htmlFor="api-key-name" className="ea-label text-xs">
+              Name
             </label>
             <input
               id="api-key-name"
               type="text"
-              placeholder="e.g. Claude MCP Agent"
+              placeholder="Claude MCP agent"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="ea-input min-h-[40px] text-sm"
+              className="ea-input min-h-10 text-sm"
             />
           </div>
           <div>
-            <label
-              htmlFor="api-key-scopes"
-              className="mb-1.5 block text-xs font-medium"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              Scopes (comma-separated)
+            <label htmlFor="api-key-scopes" className="ea-label text-xs">
+              Scopes
             </label>
             <input
               id="api-key-scopes"
@@ -158,18 +145,12 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
               placeholder="docs:read, tasks:write"
               value={scopesInput}
               onChange={(e) => setScopesInput(e.target.value)}
-              className="ea-input min-h-[40px] font-mono text-xs"
+              className="ea-input min-h-10 font-mono text-[13px]"
             />
           </div>
-        </div>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="sm:w-32">
-            <label
-              htmlFor="api-key-expiry"
-              className="mb-1.5 block text-xs font-medium"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              Expires (days)
+          <div>
+            <label htmlFor="api-key-expiry" className="ea-label text-xs">
+              Days
             </label>
             <input
               id="api-key-expiry"
@@ -178,86 +159,86 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
               max={365}
               value={expiresInDays}
               onChange={(e) => setExpiresInDays(e.target.value)}
-              className="ea-input min-h-[40px] text-sm"
+              className="ea-input min-h-10 text-sm tabular-nums"
             />
           </div>
-          <button
-            type="submit"
-            disabled={busy}
-            className="ea-btn-primary min-h-[40px] flex-1 px-4 text-sm"
-          >
-            <Plus className="h-4 w-4" />
-            Create scoped key
+        </div>
+        <div className="flex justify-end">
+          <button type="submit" disabled={busy} className="ea-btn-primary min-h-9 px-3.5 text-[13px]">
+            <Plus className="h-3.5 w-3.5" />
+            Create key
           </button>
         </div>
       </form>
 
       {error && (
-        <p role="alert" className="mt-3 text-xs text-red-500">
-          {error}
-        </p>
+        <div className="px-5 pb-4 sm:px-6">
+          <p role="alert" className="ea-alert ea-alert-error">
+            {error}
+          </p>
+        </div>
       )}
 
       {createdKey && (
-        <div className="mt-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs">
-          <div className="mb-2 flex items-center justify-between gap-2 font-medium text-emerald-600 dark:text-emerald-400">
-            <span>Copy your API key now (shown once)</span>
-            <button
-              type="button"
-              onClick={() => void copyNewKey()}
-              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg px-2 font-semibold hover:underline cursor-pointer"
-            >
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? "Copied" : "Copy"}
-            </button>
+        <div className="px-5 pb-5 sm:px-6">
+          <div className="ea-alert ea-alert-success flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 font-medium">
+              <span>Copy this key now. It will not be shown again.</span>
+              <button
+                type="button"
+                onClick={() => void copyNewKey()}
+                className="ea-btn-secondary min-h-8 shrink-0 px-2.5 text-xs"
+              >
+                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </div>
+            <pre className="ea-code overflow-x-auto px-3 py-2.5 break-all whitespace-pre-wrap">
+              <code>{createdKey}</code>
+            </pre>
           </div>
-          <code className="block break-all rounded-lg bg-[#0d0e12] p-2.5 font-mono text-[11px] text-zinc-100">
-            {createdKey}
-          </code>
         </div>
       )}
 
       {loading ? (
-        <div className="mt-4 space-y-2">
-          <div className="ea-skeleton h-12 w-full" />
+        <div className="border-t px-5 py-4 sm:px-6" style={{ borderColor: "var(--border-subtle)" }}>
+          <div className="ea-skeleton h-10 w-full" />
         </div>
       ) : keys.length > 0 ? (
-        <ul className="mt-4 space-y-2">
+        <ul className="border-t" style={{ borderColor: "var(--border-subtle)" }}>
           {keys.map((k) => (
             <li
               key={k.id}
-              className="flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5"
-              style={{
-                background: "var(--bg-muted)",
-                borderColor: "var(--border-subtle)",
-              }}
+              className="flex items-center justify-between gap-3 border-b px-5 py-3 last:border-b-0 sm:px-6"
+              style={{ borderColor: "var(--border-subtle)" }}
             >
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">{k.name || "API Key"}</div>
-                <div
-                  className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px]"
-                  style={{ color: "var(--text-secondary)" }}
+              <div className="flex min-w-0 items-center gap-3">
+                <span
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                  style={{ background: "var(--bg-muted)", color: "var(--text-secondary)" }}
                 >
-                  <span>{k.start ?? "ea_"}…</span>
-                  {k.scopes.map((scope) => (
-                    <span
-                      key={scope}
-                      className="rounded-md border px-1.5 py-0.5 text-[10px]"
-                      style={{
-                        background: "var(--bg-surface)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      {scope}
+                  <Key className="h-3.5 w-3.5" />
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-medium">{k.name || "API key"}</div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                      {k.start ?? "ea_"}...
                     </span>
-                  ))}
+                    {k.scopes.map((scope) => (
+                      <span key={scope} className="ea-chip h-5">
+                        {scope}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               </div>
               <button
                 type="button"
                 aria-label={`Revoke ${k.name ?? "API key"}`}
+                title="Revoke key"
                 onClick={() => setPendingRevoke(k)}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-red-500 transition hover:bg-red-500/10 cursor-pointer"
+                className="ea-icon-btn shrink-0 hover:!text-red-500"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -265,15 +246,19 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
           ))}
         </ul>
       ) : (
-        <p className="mt-4 text-xs" style={{ color: "var(--text-tertiary)" }}>
-          No active API keys yet. Create a scoped key for scripts, CI, or MCP agents.
-        </p>
+        <div
+          className="flex items-center gap-3 border-t px-5 py-4 text-sm sm:px-6"
+          style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+        >
+          <Key className="h-4 w-4 shrink-0" style={{ color: "var(--text-tertiary)" }} />
+          No keys yet.
+        </div>
       )}
 
       <ConfirmDialog
         open={Boolean(pendingRevoke)}
         title="Revoke API key?"
-        description={`"${pendingRevoke?.name || "API Key"}" (${pendingRevoke?.start ?? "ea_"}…) will immediately stop authenticating requests. This cannot be undone.`}
+        description={`"${pendingRevoke?.name || "API key"}" (${pendingRevoke?.start ?? "ea_"}...) will stop working immediately. This cannot be undone.`}
         confirmLabel="Revoke key"
         tone="danger"
         busy={busy}
