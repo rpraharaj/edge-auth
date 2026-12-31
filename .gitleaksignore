@@ -1,0 +1,4 @@
+# Reviewed false positives: fake test secret, docs placeholder, prose
+2c01bdcb18132e66151a182477becd2e622adff7:docs/self-hosting-workerd.md:generic-api-key:33
+ecbac21b149e3b3b50352355487d451750403d44:THREAT-MODEL.md:generic-api-key:8
+ecbac21b149e3b3b50352355487d451750403d44:apps/auth-worker/vitest.config.ts:generic-api-key:18
