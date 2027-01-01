@@ -95,9 +95,9 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
             <UserPlus className="h-4 w-4" />
           </div>
           <div>
-            <h1 id={titleId} className="text-[17px] font-semibold tracking-tight">
+            <h2 id={titleId} className="text-[17px] font-semibold tracking-tight">
               Invite user
-            </h1>
+            </h2>
             <p id={descId} className="ea-hint mt-0.5">
               Creates an account and emails a 48-hour password setup link.
             </p>

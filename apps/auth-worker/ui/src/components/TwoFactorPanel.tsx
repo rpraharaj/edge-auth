@@ -6,7 +6,7 @@ import { OtpInput } from "./OtpInput.js";
 
 interface TwoFactorPanelProps {
   enabled: boolean;
-  hasPassword: boolean;
+  hasPassword: boolean | null;
   onChanged: () => Promise<void>;
   onToast: (kind: "success" | "error" | "info", text: string) => void;
 }
@@ -127,7 +127,9 @@ export function TwoFactorPanel({ enabled, hasPassword, onChanged, onToast }: Two
           {enabled && <span className="ea-badge ea-badge-success">On</span>}
         </div>
         {step === "idle" &&
-          (hasPassword ? (
+          (hasPassword === null ? (
+            <span className="ea-skeleton h-8 w-20 rounded-lg" aria-hidden="true" />
+          ) : hasPassword ? (
             <button
               type="button"
               onClick={() => setStep(enabled ? "disable" : "password")}

@@ -145,7 +145,9 @@ if (!payload) throw new Error("Unauthorized");`,
               <Terminal className="h-3.5 w-3.5" />
               <span className="font-mono">{active.lang}</span>
             </div>
-            <pre className="overflow-x-auto p-4 sm:p-5">
+            <pre
+              className={`overflow-x-auto p-4 sm:p-5${tab === "agent-llms" ? " whitespace-pre-wrap break-words" : ""}`}
+            >
               <code>{active.code}</code>
             </pre>
           </div>

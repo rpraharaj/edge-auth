@@ -55,9 +55,9 @@ export function ConfirmDialog({
       className="ea-dialog"
     >
       <div className="p-6">
-        <h1 id={titleId} className="text-[17px] font-semibold tracking-tight">
+        <h2 id={titleId} className="text-[17px] font-semibold tracking-tight">
           {title}
-        </h1>
+        </h2>
         <p
           id={descId}
           className="mt-2 text-sm leading-relaxed"

@@ -21,7 +21,7 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
   const [name, setName] = useState("");
   const [scopesInput, setScopesInput] = useState("docs:read");
   const [expiresInDays, setExpiresInDays] = useState("30");
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [createdKey, setCreatedKey] = useState<{ id?: string; key: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,14 +63,19 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
           ...(Number.isFinite(days) && days > 0 ? { expiresInDays: days } : {}),
         }),
       });
-      const data = (await res.json().catch(() => ({}))) as { key?: string; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        id?: string;
+        key?: string;
+        error?: string;
+      };
       if (!res.ok || !data.key) {
         const msg = data.error || "Unable to create API key.";
         setError(msg);
         onToast?.("error", msg);
         return;
       }
-      setCreatedKey(data.key);
+      setCreatedKey({ id: data.id, key: data.key });
+      setCopied(false);
       setName("");
       onToast?.("success", "API key created. Copy it now, it will not be shown again.");
       await loadKeys();
@@ -88,6 +93,14 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
         credentials: "include",
       });
       if (res.ok) {
+        if (
+          createdKey &&
+          ((createdKey.id && createdKey.id === pendingRevoke.id) ||
+            (pendingRevoke.start && createdKey.key.startsWith(pendingRevoke.start)))
+        ) {
+          setCreatedKey(null);
+          setCopied(false);
+        }
         onToast?.("success", `Revoked "${pendingRevoke.name || "API Key"}".`);
         await loadKeys();
       } else {
@@ -101,7 +114,7 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
 
   const copyNewKey = async () => {
     if (!createdKey) return;
-    await navigator.clipboard.writeText(createdKey);
+    await navigator.clipboard.writeText(createdKey.key);
     setCopied(true);
     onToast?.("info", "API key copied to clipboard.");
     window.setTimeout(() => setCopied(false), 1800);
@@ -195,7 +208,7 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
               </button>
             </div>
             <pre className="ea-code overflow-x-auto px-3 py-2.5 break-all whitespace-pre-wrap">
-              <code>{createdKey}</code>
+              <code>{createdKey.key}</code>
             </pre>
           </div>
         </div>

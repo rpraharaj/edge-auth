@@ -57,6 +57,10 @@ https://edge-auth.your-name.workers.dev
 
 The site shows an error until you finish the next step. That is expected.
 
+::: tip Workers Free cron limit (error 10072)
+`wrangler.jsonc` includes a daily cleanup cron (`0 3 * * *`). Cloudflare Workers Free allows 5 cron triggers per account. If your account already uses all 5, the Worker still deploys and works, but Wrangler reports error `10072` on the schedule step. Remove or comment out `"triggers"` in `wrangler.jsonc` if you don't need the daily cleanup cron yet.
+:::
+
 ## 5. Set your secrets
 
 Run each command and paste the value when asked.

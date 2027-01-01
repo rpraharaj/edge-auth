@@ -248,6 +248,8 @@ export function AuthView({
           setMode("two-factor");
           return;
         }
+        setPassword("");
+        setShowPassword(false);
         onToast("success", "Signed in successfully.");
         await onSessionChange();
       } else if (mode === "two-factor") {
@@ -267,6 +269,8 @@ export function AuthView({
           });
           return;
         }
+        setOtpCode("");
+        setBackupCode("");
         onToast("success", "Signed in successfully.");
         await onSessionChange();
       } else if (mode === "sign-up") {
@@ -282,6 +286,8 @@ export function AuthView({
           });
           return;
         }
+        setPassword("");
+        setShowPassword(false);
         const successText = config.devInboxEnabled
           ? "Account created! Check Dev Inbox if email verification is required."
           : "Account created! Check your inbox to verify your email if required.";
@@ -452,6 +458,18 @@ export function AuthView({
     setBusy(true);
     try {
       await postAuthJson("/api/auth/sign-out", {});
+      setName("");
+      setEmail("");
+      setPassword("");
+      setShowPassword(false);
+      setOtpCode("");
+      setOtpSent(false);
+      setBackupCode("");
+      setUseBackupCode(false);
+      setTrustDevice(false);
+      setDiscoveredSso(null);
+      setMessage(null);
+      setMode(config.passwordLogin ? "sign-in" : config.emailOtp ? "email-otp" : "magic-link");
       onToast("info", "Signed out.");
       await onSessionChange();
     } finally {
@@ -648,7 +666,7 @@ export function AuthView({
                 )}
                 <TwoFactorPanel
                   enabled={Boolean(session.user.twoFactorEnabled)}
-                  hasPassword={accountInfo?.hasPassword ?? false}
+                  hasPassword={accountInfo ? accountInfo.hasPassword : null}
                   onChanged={onSessionChange}
                   onToast={onToast}
                 />
