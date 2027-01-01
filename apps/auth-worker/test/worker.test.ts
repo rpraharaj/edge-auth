@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import worker, { EdgeAuthService } from "../src/index.js";
 import type { EdgeAuthEnv } from "../src/env.js";
 import { isSensitiveAuthPath } from "../src/auth.js";
-import { applyEmailTemplate, parseEmailTemplates } from "../src/config.js";
+import { applyEmailTemplate, parseEmailTemplates, resolveConfig } from "../src/config.js";
 import { createCustomProviderProfileMapper } from "../src/providers.js";
 import { runDoctor } from "../src/rpc.js";
 
@@ -949,6 +949,17 @@ describe("edge-auth Worker runtime & security invariants", () => {
       const otherUrl = ((await otherInbox.json()) as { email: { url: string } }).email.url;
       expect(otherUrl.startsWith("http://localhost:8787/")).toBe(true);
     }
+  });
+
+  it("accepts only exact HTTPS or loopback PROXY_ORIGINS in production", () => {
+    const cfg = resolveConfig({
+      ...testEnv,
+      EDGE_AUTH_DEV_MODE: "false",
+      BETTER_AUTH_URL: "https://auth.example.com",
+      PROXY_ORIGINS:
+        "http://localhost:8788, http://evil.example, https://app.example.com, https://*.example.com, https://app.example.com/path, https://auth.example.com",
+    });
+    expect(cfg.proxyOrigins).toEqual(["http://localhost:8788", "https://app.example.com"]);
   });
 
   it("writes D1 rate-limit rows only for sensitive endpoints by default", async () => {

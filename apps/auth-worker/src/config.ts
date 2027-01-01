@@ -322,7 +322,14 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     try {
       const u = new URL(trimmed);
       if (u.origin !== trimmed.replace(/\/+$/, "")) continue;
-      if (u.protocol !== "https:" && (isProduction || u.protocol !== "http:")) continue;
+      // HTTPS only, except plain-http loopback origins for local multi-Worker dev
+      // (wrangler's dev registry invokes service bindings without the dev build flag).
+      if (
+        u.protocol !== "https:" &&
+        !(u.protocol === "http:" && (!isProduction || isLoopbackHostname(u.hostname)))
+      ) {
+        continue;
+      }
       if (u.origin !== parsedBase.origin && !proxyOrigins.includes(u.origin)) {
         proxyOrigins.push(u.origin);
       }

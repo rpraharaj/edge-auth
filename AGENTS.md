@@ -24,7 +24,7 @@ pnpm test:e2e             # Playwright browser tests (run pnpm build first)
 pnpm dev                  # Local Worker dev (apply local D1 migrations first)
 pnpm db:migrate:local     # Apply D1 migrations locally
 pnpm db:migrate:remote    # Apply D1 migrations to remote D1
-pnpm deploy               # Build + remote D1 migrations + wrangler deploy
+pnpm run deploy               # Build + remote D1 migrations + wrangler deploy
 ```
 
 ## Non-Negotiable Rules (Do Not Violate)
