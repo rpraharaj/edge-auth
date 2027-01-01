@@ -63,6 +63,8 @@ This endpoint is triple-gated and returns `404` on any deployed Worker.
 - **Callback URL for every provider (built-in and custom):** `https://<BETTER_AUTH_URL>/api/auth/callback/<providerId>`.
 - **Any Custom OIDC / OAuth 2.0 IdP** (Okta, Auth0, Keycloak, Cognito): set `CUSTOM_OAUTH_PROVIDERS` JSON array (`[{"providerId":"okta","name":"Okta SSO","discoveryUrl":"https://.../.well-known/openid-configuration","clientId":"...","clientSecret":"...","domains":["acme.com"],"hideFromLoginButtons":false}]`).
 - **Enterprise SSO Domain Discovery:** `POST /api/edge-auth/sso/discover` with `{"email":"alice@acme.com"}` resolves domain-mapped OIDC providers automatically.
+- **Two-Step Sign-In:** TOTP + backup codes are built in. When `sign-in/email` returns `twoFactorRedirect: true`, call `POST /api/auth/two-factor/verify-totp` with `{"code":"123456"}`.
+- **First-Party Redirect Flows via `proxyAuth()`:** add each consumer origin to `PROXY_ORIGINS` so OAuth callbacks, magic links, and email links stay on that origin; register `<consumer-origin>/api/auth/callback/<providerId>` with each OAuth provider.
 - **Multi-Tenant Organizations:** set `ORGANIZATIONS_ENABLED="true"` to enable teams, roles, org invite emails, and `activeOrganizationId` on sessions/RPC.
 - **Deterministic CLI:** run `pnpm setup:provider --list --json --base-url <url>` to inspect all callback URLs and secret names, or `pnpm setup:provider --provider <id> --target local|prod --client-id ... --client-secret ...`.
 

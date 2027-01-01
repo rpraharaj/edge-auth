@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not report security vulnerabilities here. Use [private advisories](https://github.com/rpraharaj/edge-auth/security/advisories/new) instead."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Set ...\n2. Call ...\n3. See error ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime
+      options: [Cloudflare Workers, Self-hosted workerd / Docker, Local wrangler dev]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: edge-auth version or commit
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or doctor output
+      description: Remove secrets, cookies, tokens, and email addresses first.
+      render: text

@@ -388,6 +388,6 @@ Read [`THREAT-MODEL.md`](./THREAT-MODEL.md) and [`SECURITY.md`](./SECURITY.md) f
 
 ## Contributing & License
 
-Contributions, bug reports, and security audits are welcome! See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`AGENTS.md`](./AGENTS.md) for local setup and required verification checks (`pnpm lint && pnpm build && pnpm build:workerd && pnpm typecheck && pnpm test && pnpm bundle:check && pnpm test:e2e`).
+Contributions, bug reports, and security audits are welcome! See [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md), [`CHANGELOG.md`](./CHANGELOG.md), and [`AGENTS.md`](./AGENTS.md) for local setup and required verification checks (`pnpm lint && pnpm build && pnpm build:workerd && pnpm typecheck && pnpm test && pnpm bundle:check && pnpm test:e2e`).
 
 Released under the [MIT License](./LICENSE).
