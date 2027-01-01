@@ -33,6 +33,8 @@ ${config.hostedUiEnabled ? `- Hosted Sign-In UI: ${config.baseUrl}/auth/sign-in\
 - Custom OIDC / OAuth 2.0 SSO: set CUSTOM_OAUTH_PROVIDERS JSON array (supports optional "domains":["acme.com"] and "hideFromLoginButtons":true)
 - Magic Link & Email OTP: ${config.hasRealEmailTransport ? "enabled" : "enabled in dev / requires email transport in prod"}
 - Passkeys (WebAuthn): enabled (rpID: ${config.passkeyRpId ?? "auto"})
+- Two-Step Sign-In (TOTP + backup codes): enabled (POST /api/auth/two-factor/enable, then /two-factor/verify-totp)
+- First-Party Proxy Origins (PROXY_ORIGINS): ${config.proxyOrigins.length > 0 ? config.proxyOrigins.join(", ") : "none"}
 - Scoped API Keys (Agents / M2M): enabled (prefix: ea_, header: x-api-key or Authorization: Bearer ea_...)
 - Turnstile Protection on Human Forms: ${config.turnstile.enabled ? "enabled" : "disabled"}
 

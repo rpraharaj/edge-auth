@@ -53,5 +53,11 @@
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "homepage": "https://github.com/rpraharaj/edge-auth/tree/main/packages/cloudflare#readme",
+  "bugs": {
+    "url": "https://github.com/rpraharaj/edge-auth/issues"
+  },
+  "author": "Rajesh Praharaj (https://rajeshpraharaj.com)",
+  "sideEffects": false
 }
