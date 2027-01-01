@@ -42,9 +42,9 @@ describe("@edge-auth/cloudflare crypto", () => {
   });
 
   it("signs and verifies HMAC-SHA256 payloads", async () => {
-    const sig = await signHmacSha256("super-secret", "1700000000.{\"ok\":true}");
-    expect(await verifyHmacSha256("super-secret", "1700000000.{\"ok\":true}", sig)).toBe(true);
-    expect(await verifyHmacSha256("super-secret", "1700000000.{\"ok\":false}", sig)).toBe(false);
+    const sig = await signHmacSha256("super-secret", '1700000000.{"ok":true}');
+    expect(await verifyHmacSha256("super-secret", '1700000000.{"ok":true}', sig)).toBe(true);
+    expect(await verifyHmacSha256("super-secret", '1700000000.{"ok":false}', sig)).toBe(false);
   });
 });
 
@@ -53,9 +53,10 @@ describe("@edge-auth/cloudflare Turnstile verification (turnstile-spin)", () => 
     expect(
       parseTurnstileHostnames("localhost, 127.0.0.1, auth.myapp.com", { isProduction: true }),
     ).toEqual(["auth.myapp.com"]);
-    expect(
-      parseTurnstileHostnames("localhost, auth.myapp.com", { isProduction: false }),
-    ).toEqual(["localhost", "auth.myapp.com"]);
+    expect(parseTurnstileHostnames("localhost, auth.myapp.com", { isProduction: false })).toEqual([
+      "localhost",
+      "auth.myapp.com",
+    ]);
   });
 
   it("fails closed on missing/oversized tokens, wrong action, wrong hostname, or network errors", async () => {
@@ -424,5 +425,46 @@ describe("@edge-auth/cloudflare rate limit, body bounds, email, webhooks, and DO
       text: "Ok",
     });
     expect(localOutcome).toEqual({ transport: "webhook", messageId: "local_1" });
+  });
+
+  it("retries transient webhook failures with the same delivery id and stops on 4xx", async () => {
+    const attempts: Array<{ id: string; attempt: string }> = [];
+    let calls = 0;
+    await dispatchLifecycleEvent({
+      webhookUrl: "https://api.myapp.com/hook",
+      webhookSecret: "whsec_test",
+      event: "user.created",
+      data: { userId: "u_retry" },
+      isProduction: true,
+      retryBaseDelayMs: 1,
+      fetchImpl: async (_url, init) => {
+        const headers = init?.headers as Record<string, string>;
+        attempts.push({
+          id: headers["X-Edge-Auth-Delivery-Id"] ?? "",
+          attempt: headers["X-Edge-Auth-Attempt"] ?? "",
+        });
+        calls++;
+        if (calls === 1) throw new Error("network down");
+        if (calls === 2) return new Response("busy", { status: 503 });
+        return new Response("ok", { status: 200 });
+      },
+    });
+    expect(attempts.map((a) => a.attempt)).toEqual(["1", "2", "3"]);
+    expect(new Set(attempts.map((a) => a.id)).size).toBe(1);
+
+    let rejectedCalls = 0;
+    await dispatchLifecycleEvent({
+      webhookUrl: "https://api.myapp.com/hook",
+      webhookSecret: "whsec_test",
+      event: "user.deleted",
+      data: { userId: "u_rejected" },
+      isProduction: true,
+      retryBaseDelayMs: 1,
+      fetchImpl: async () => {
+        rejectedCalls++;
+        return new Response("bad signature", { status: 401 });
+      },
+    });
+    expect(rejectedCalls).toBe(1);
   });
 });

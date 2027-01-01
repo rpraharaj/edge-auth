@@ -162,6 +162,18 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
   const [tab, setTab] = useState<AdminTab>("users");
   const [search, setSearch] = useState("");
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [userFilter, setUserFilter] = useState<"all" | "admin" | "unverified" | "banned">("all");
+  const [usersNextOffset, setUsersNextOffset] = useState<number | null>(null);
+  const [serverStats, setServerStats] = useState<{
+    total: number;
+    verified: number;
+    admins: number;
+  } | null>(null);
+  const [logsNextOffset, setLogsNextOffset] = useState<number | null>(null);
+  const [logFilter, setLogFilter] = useState<
+    "" | "user" | "admin" | "apikey" | "session" | "email"
+  >("");
+  const [loadingMore, setLoadingMore] = useState(false);
   const [providersCatalog, setProvidersCatalog] = useState<ProvidersCatalog | null>(null);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -194,12 +206,18 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
     try {
       if (tab === "users") {
         const res = await fetch(
-          `/api/edge-auth/admin/users?q=${encodeURIComponent(search)}`,
+          `/api/edge-auth/admin/users?q=${encodeURIComponent(search)}&status=${userFilter === "all" ? "" : userFilter}`,
           { credentials: "include" },
         );
         if (!res.ok) throw new Error("Admin access required.");
-        const data = (await res.json()) as { users: AdminUser[] };
+        const data = (await res.json()) as {
+          users: AdminUser[];
+          nextOffset: number | null;
+          stats?: { total: number; verified: number; admins: number };
+        };
         setUsers(data.users);
+        setUsersNextOffset(data.nextOffset ?? null);
+        if (data.stats) setServerStats(data.stats);
       } else if (tab === "providers") {
         const res = await fetch("/api/edge-auth/admin/providers", { credentials: "include" });
         if (!res.ok) throw new Error("Unable to load provider setup catalog.");
@@ -207,17 +225,55 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
       } else if (tab === "doctor") {
         await loadDoctor();
       } else if (tab === "audit") {
-        const res = await fetch("/api/edge-auth/admin/audit-logs", { credentials: "include" });
+        const res = await fetch(
+          `/api/edge-auth/admin/audit-logs?event=${encodeURIComponent(logFilter)}`,
+          { credentials: "include" },
+        );
         if (!res.ok) throw new Error("Unable to load audit logs.");
-        const data = (await res.json()) as { logs: AuditLogEntry[] };
+        const data = (await res.json()) as { logs: AuditLogEntry[]; nextOffset: number | null };
         setLogs(data.logs);
+        setLogsNextOffset(data.nextOffset ?? null);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load admin data.");
     } finally {
       setLoading(false);
     }
-  }, [tab, search, loadDoctor]);
+  }, [tab, search, userFilter, logFilter, loadDoctor]);
+
+  const loadMoreUsers = async () => {
+    if (usersNextOffset === null) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetch(
+        `/api/edge-auth/admin/users?q=${encodeURIComponent(search)}&status=${userFilter === "all" ? "" : userFilter}&offset=${usersNextOffset}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { users: AdminUser[]; nextOffset: number | null };
+      setUsers((prev) => [...prev, ...data.users.filter((u) => !prev.some((p) => p.id === u.id))]);
+      setUsersNextOffset(data.nextOffset ?? null);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const loadMoreLogs = async () => {
+    if (logsNextOffset === null) return;
+    setLoadingMore(true);
+    try {
+      const res = await fetch(
+        `/api/edge-auth/admin/audit-logs?event=${encodeURIComponent(logFilter)}&offset=${logsNextOffset}`,
+        { credentials: "include" },
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { logs: AuditLogEntry[]; nextOffset: number | null };
+      setLogs((prev) => [...prev, ...data.logs.filter((l) => !prev.some((p) => p.id === l.id))]);
+      setLogsNextOffset(data.nextOffset ?? null);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     if (tab !== "connect") {
@@ -246,8 +302,8 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
       if (u.emailVerified) verified++;
       if (u.role === "admin") admins++;
     }
-    return { total: users.length, verified, admins };
-  }, [users]);
+    return serverStats ?? { total: users.length, verified, admins };
+  }, [users, serverStats]);
 
   const handleSendTestEmail = async (e: FormEvent) => {
     e.preventDefault();
@@ -294,15 +350,12 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
       const { kind, user, nextRole } = pendingAction;
       if (kind === "ban") {
         const willBan = !user.banned;
-        const res = await fetch(
-          `/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/ban`,
-          {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ banned: willBan }),
-          },
-        );
+        const res = await fetch(`/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/ban`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ banned: willBan }),
+        });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
           onToast("error", data.error || "Unable to update ban status.");
@@ -330,15 +383,12 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
           `Revoked ${data.revokedCount ?? 0} active session${data.revokedCount === 1 ? "" : "s"} for ${user.email}.`,
         );
       } else if (kind === "role" && nextRole) {
-        const res = await fetch(
-          `/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/role`,
-          {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ role: nextRole }),
-          },
-        );
+        const res = await fetch(`/api/edge-auth/admin/users/${encodeURIComponent(user.id)}/role`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: nextRole }),
+        });
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
           onToast("error", data.error || "Unable to update role.");
@@ -583,9 +633,15 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
           })}
         </nav>
 
-        <div className="space-y-0.5 border-t px-3 py-3" style={{ borderColor: "var(--border-subtle)" }}>
+        <div
+          className="space-y-0.5 border-t px-3 py-3"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
           {config.devInboxEnabled && (
-            <a href="/__dev/emails" className="ea-btn-ghost min-h-9 w-full justify-start px-2.5 text-[13px]">
+            <a
+              href="/__dev/emails"
+              className="ea-btn-ghost min-h-9 w-full justify-start px-2.5 text-[13px]"
+            >
               <Inbox className="h-4 w-4" />
               Dev inbox
             </a>
@@ -616,11 +672,18 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
               <span className="ea-mark h-7 w-7">
                 <Shield className="h-3.5 w-3.5" strokeWidth={2.25} />
               </span>
-              <span className="truncate text-sm font-semibold tracking-tight">{config.brandName}</span>
+              <span className="truncate text-sm font-semibold tracking-tight">
+                {config.brandName}
+              </span>
             </div>
             <div className="flex items-center gap-0.5">
               {config.devInboxEnabled && (
-                <a href="/__dev/emails" className="ea-icon-btn" aria-label="Dev inbox" title="Dev inbox">
+                <a
+                  href="/__dev/emails"
+                  className="ea-icon-btn"
+                  aria-label="Dev inbox"
+                  title="Dev inbox"
+                >
                   <Inbox className="h-4 w-4" />
                 </a>
               )}
@@ -673,7 +736,9 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
         <main className="mx-auto w-full max-w-[1080px] flex-1 px-4 pt-6 pb-16 sm:px-6 lg:px-10 lg:pt-10">
           <div className="mb-7 flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <h1 className="text-[22px] font-semibold tracking-tight sm:text-2xl">{activeNav.label}</h1>
+              <h1 className="text-[22px] font-semibold tracking-tight sm:text-2xl">
+                {activeNav.label}
+              </h1>
               <p className="mt-1 text-sm" style={{ color: "var(--text-secondary)" }}>
                 {activeNav.description}
               </p>
@@ -693,7 +758,8 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                 />
                 <div>
                   <div className="font-medium">
-                    {warningCount} setup {warningCount === 1 ? "item needs" : "items need"} attention
+                    {warningCount} setup {warningCount === 1 ? "item needs" : "items need"}{" "}
+                    attention
                   </div>
                   <p className="mt-0.5 text-[13px]" style={{ color: "var(--text-secondary)" }}>
                     Check email delivery, providers and bot protection before you go live.
@@ -803,6 +869,30 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                 </button>
               </div>
 
+              <div
+                className="ea-segmented max-w-full overflow-x-auto"
+                role="group"
+                aria-label="Filter users"
+              >
+                {(
+                  [
+                    ["all", "All"],
+                    ["admin", "Admins"],
+                    ["unverified", "Unverified"],
+                    ["banned", "Banned"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={userFilter === id}
+                    onClick={() => setUserFilter(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
               {loading && users.length === 0 ? (
                 <div className="ea-card space-y-px overflow-hidden">
                   {[0, 1, 2].map((i) => (
@@ -858,12 +948,18 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                                     <div className="flex items-center gap-1.5 font-medium">
                                       <span className="truncate">{u.name || "Unnamed"}</span>
                                       {isSelf && (
-                                        <span className="text-xs font-normal" style={{ color: "var(--text-tertiary)" }}>
+                                        <span
+                                          className="text-xs font-normal"
+                                          style={{ color: "var(--text-tertiary)" }}
+                                        >
                                           (you)
                                         </span>
                                       )}
                                     </div>
-                                    <div className="truncate text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                                    <div
+                                      className="truncate text-[13px]"
+                                      style={{ color: "var(--text-secondary)" }}
+                                    >
                                       {u.email}
                                     </div>
                                   </div>
@@ -900,17 +996,25 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                           className="flex items-center gap-3 border-b px-4 py-3.5 last:border-b-0"
                           style={{ borderColor: "var(--border-subtle)" }}
                         >
-                          <span className="ea-avatar h-9 w-9 text-xs">{getInitials(u.name, u.email)}</span>
+                          <span className="ea-avatar h-9 w-9 text-xs">
+                            {getInitials(u.name, u.email)}
+                          </span>
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-medium">
                               {u.name || "Unnamed"}
                               {isSelf && (
-                                <span className="ml-1 text-xs font-normal" style={{ color: "var(--text-tertiary)" }}>
+                                <span
+                                  className="ml-1 text-xs font-normal"
+                                  style={{ color: "var(--text-tertiary)" }}
+                                >
                                   (you)
                                 </span>
                               )}
                             </div>
-                            <div className="truncate text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                            <div
+                              className="truncate text-[13px]"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
                               {u.email}
                             </div>
                             <div className="mt-2 flex flex-wrap gap-1.5">
@@ -923,6 +1027,19 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                       );
                     })}
                   </ul>
+
+                  {usersNextOffset !== null && (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        disabled={loadingMore}
+                        onClick={() => void loadMoreUsers()}
+                        className="ea-btn-secondary min-h-9 px-4 text-[13px]"
+                      >
+                        {loadingMore ? "Loading" : "Load more"}
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </section>
@@ -969,7 +1086,10 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                                 ? `${docSummary.warns} ${docSummary.warns === 1 ? "warning" : "warnings"}`
                                 : "All checks passed"}
                           </div>
-                          <div className="mt-0.5 text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                          <div
+                            className="mt-0.5 text-[13px]"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
                             Last run {formatShortTime(doctor.checkedAt)}
                           </div>
                         </div>
@@ -1004,7 +1124,9 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                           <dt className="text-xs" style={{ color: "var(--text-tertiary)" }}>
                             {item.label}
                           </dt>
-                          <dd className="mt-1 truncate font-mono text-[13px] font-medium">{item.value}</dd>
+                          <dd className="mt-1 truncate font-mono text-[13px] font-medium">
+                            {item.value}
+                          </dd>
                         </div>
                       ))}
                     </dl>
@@ -1030,7 +1152,10 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
                             <p className="text-sm leading-relaxed">{chk.message}</p>
-                            <span className="font-mono text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                            <span
+                              className="font-mono text-[11px]"
+                              style={{ color: "var(--text-tertiary)" }}
+                            >
                               {chk.check}
                             </span>
                           </div>
@@ -1050,8 +1175,8 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                       <div>
                         <h2 className="text-sm font-semibold">Send a test email</h2>
                         <p className="ea-hint mt-0.5">
-                          Sent with <span className="font-mono">{doctor.transport.email}</span>. Leave
-                          empty to send it to yourself.
+                          Sent with <span className="font-mono">{doctor.transport.email}</span>.
+                          Leave empty to send it to yourself.
                         </p>
                       </div>
                     </div>
@@ -1099,7 +1224,32 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
 
           {/* AUDIT LOGS TAB */}
           {tab === "audit" && (
-            <section className="ea-rise">
+            <section className="ea-rise space-y-4">
+              <div
+                className="ea-segmented max-w-full overflow-x-auto"
+                role="group"
+                aria-label="Filter events"
+              >
+                {(
+                  [
+                    ["", "All"],
+                    ["user", "Users"],
+                    ["admin", "Admin"],
+                    ["apikey", "API keys"],
+                    ["session", "Sessions"],
+                    ["email", "Email"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id || "all"}
+                    type="button"
+                    aria-pressed={logFilter === id}
+                    onClick={() => setLogFilter(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               {loading && logs.length === 0 ? (
                 <div className="ea-skeleton h-64 w-full rounded-2xl" />
               ) : logs.length === 0 ? (
@@ -1131,11 +1281,15 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                         {logs.map((entry) => (
                           <tr key={entry.id}>
                             <td>
-                              <span className="font-mono text-[13px] font-medium">{entry.event}</span>
+                              <span className="font-mono text-[13px] font-medium">
+                                {entry.event}
+                              </span>
                             </td>
                             <td>
                               <div className="flex items-center gap-2">
-                                <span className={`ea-badge ${entry.actorType === "agent" ? "ea-badge-accent" : ""}`}>
+                                <span
+                                  className={`ea-badge ${entry.actorType === "agent" ? "ea-badge-accent" : ""}`}
+                                >
                                   {entry.actorType === "agent" ? (
                                     <Bot className="h-3 w-3" />
                                   ) : (
@@ -1177,7 +1331,9 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                         style={{ borderColor: "var(--border-subtle)" }}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[13px] font-medium">{entry.event}</span>
+                          <span className="truncate font-mono text-[13px] font-medium">
+                            {entry.event}
+                          </span>
                           <span
                             className="shrink-0 text-xs tabular-nums"
                             style={{ color: "var(--text-tertiary)" }}
@@ -1185,15 +1341,35 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
                             {formatShortTime(entry.createdAt)}
                           </span>
                         </div>
-                        <div className="mt-1.5 flex items-center gap-2 text-xs" style={{ color: "var(--text-secondary)" }}>
-                          <span className={`ea-badge ${entry.actorType === "agent" ? "ea-badge-accent" : ""}`}>
+                        <div
+                          className="mt-1.5 flex items-center gap-2 text-xs"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <span
+                            className={`ea-badge ${entry.actorType === "agent" ? "ea-badge-accent" : ""}`}
+                          >
                             {entry.actorType}
                           </span>
-                          <span>{[entry.country, entry.colo].filter(Boolean).join(" / ") || "Local"}</span>
+                          <span>
+                            {[entry.country, entry.colo].filter(Boolean).join(" / ") || "Local"}
+                          </span>
                         </div>
                       </li>
                     ))}
                   </ul>
+
+                  {logsNextOffset !== null && (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        disabled={loadingMore}
+                        onClick={() => void loadMoreLogs()}
+                        className="ea-btn-secondary min-h-9 px-4 text-[13px]"
+                      >
+                        {loadingMore ? "Loading" : "Load more"}
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </section>

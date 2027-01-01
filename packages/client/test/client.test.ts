@@ -16,11 +16,10 @@ function toBase64Url(bytes: Uint8Array): string {
 
 describe("@edge-auth/client JWKS verifier", () => {
   it("verifies ES256 JWTs locally via Web Crypto and rejects tampered/expired/alg:none tokens", async () => {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign", "verify"],
-    );
+    const keyPair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+      "verify",
+    ]);
     const pubJwk = (await crypto.subtle.exportKey("jwk", keyPair.publicKey)) as JsonWebKey & {
       kid?: string;
       alg?: string;
@@ -259,11 +258,10 @@ describe("@edge-auth/client middleware, RPC, proxy, and webhooks", () => {
     expect(rejectedHuman.errorCode).toBe("EDGE_AUTH_API_KEY_REQUIRED");
 
     // 3. JWKS verifier rejects malformed signature segments without throwing, oversized tokens, and use:"enc" keys
-    const kp = await crypto.subtle.generateKey(
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["sign", "verify"],
-    );
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+      "verify",
+    ]);
     const encJwk = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey & {
       kid?: string;
       alg?: string;
@@ -282,7 +280,11 @@ describe("@edge-auth/client middleware, RPC, proxy, and webhooks", () => {
     const h = toBase64Url(encoder.encode(JSON.stringify({ alg: "ES256", kid: "enc-1" })));
     const p = toBase64Url(
       encoder.encode(
-        JSON.stringify({ sub: "u_1", iss: "https://auth.myapp.com", exp: Math.floor(Date.now() / 1000) + 300 }),
+        JSON.stringify({
+          sub: "u_1",
+          iss: "https://auth.myapp.com",
+          exp: Math.floor(Date.now() / 1000) + 300,
+        }),
       ),
     );
     expect(await encVerifier.verify(`${h}.${p}.!!!invalid_base64!!!`)).toBeNull();

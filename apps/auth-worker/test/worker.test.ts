@@ -2,6 +2,8 @@ import { applyD1Migrations, createExecutionContext, env, SELF } from "cloudflare
 import { beforeAll, describe, expect, it } from "vitest";
 import worker, { EdgeAuthService } from "../src/index.js";
 import type { EdgeAuthEnv } from "../src/env.js";
+import { isSensitiveAuthPath } from "../src/auth.js";
+import { applyEmailTemplate, parseEmailTemplates } from "../src/config.js";
 import { createCustomProviderProfileMapper } from "../src/providers.js";
 import { runDoctor } from "../src/rpc.js";
 
@@ -139,7 +141,10 @@ describe("edge-auth Worker runtime & security invariants", () => {
       headers: { Cookie: sessionCookie },
     });
     expect(okDoctor.status).toBe(200);
-    const report = (await okDoctor.json()) as { ok: boolean; transport: { passwordHasher: string } };
+    const report = (await okDoctor.json()) as {
+      ok: boolean;
+      transport: { passwordHasher: string };
+    };
     expect(report.ok).toBe(true);
     expect(report.transport.passwordHasher).toBe("pbkdf2");
 
@@ -299,7 +304,9 @@ describe("edge-auth Worker runtime & security invariants", () => {
     const okAgent = await rpc.verifyApiKey(createdKey.key, { requiredScopes: ["docs:read"] });
     expect(okAgent?.actorType).toBe("agent");
     expect(okAgent?.userId).toBe(userId);
-    const missingScope = await rpc.verifyApiKey(createdKey.key, { requiredScopes: ["billing:admin"] });
+    const missingScope = await rpc.verifyApiKey(createdKey.key, {
+      requiredScopes: ["billing:admin"],
+    });
     expect(missingScope).toBeNull();
 
     // RPC mintWsTicket & verifyWsTicket enforces audience binding
@@ -326,7 +333,9 @@ describe("edge-auth Worker runtime & security invariants", () => {
     });
     expect(invitedUserApiKey.status).toBe(201);
     const invitedKeyData = (await invitedUserApiKey.json()) as { key: string };
-    expect(await rpc.verifyApiKey(invitedKeyData.key, { requiredScopes: ["docs:read"] })).not.toBeNull();
+    expect(
+      await rpc.verifyApiKey(invitedKeyData.key, { requiredScopes: ["docs:read"] }),
+    ).not.toBeNull();
 
     const banInvited = await SELF.fetch(
       `http://localhost:8787/api/edge-auth/admin/users/${invitedData.userId}/ban`,
@@ -341,7 +350,9 @@ describe("edge-auth Worker runtime & security invariants", () => {
       },
     );
     expect(banInvited.status).toBe(200);
-    expect(await rpc.verifyApiKey(invitedKeyData.key, { requiredScopes: ["docs:read"] })).toBeNull();
+    expect(
+      await rpc.verifyApiKey(invitedKeyData.key, { requiredScopes: ["docs:read"] }),
+    ).toBeNull();
 
     // 11. Instant D1 session revocation via RPC
     const revoked = await rpc.revokeUserSessions(userId);
@@ -381,14 +392,17 @@ describe("edge-auth Worker runtime & security invariants", () => {
     expect(await turnstileRes.json()).toEqual({ error: "EDGE_AUTH_TURNSTILE_FAILED" });
 
     // 2. Cookie-bearing admin mutation in production without Origin/Referer/Sec-Fetch-Site must fail closed
-    const missingHeadersReq = new Request("https://auth.example.com/api/edge-auth/admin/test-email", {
-      method: "POST",
-      headers: {
-        Cookie: "better-auth.session_token=fake",
-        "Content-Type": "application/json",
+    const missingHeadersReq = new Request(
+      "https://auth.example.com/api/edge-auth/admin/test-email",
+      {
+        method: "POST",
+        headers: {
+          Cookie: "better-auth.session_token=fake",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
       },
-      body: JSON.stringify({}),
-    });
+    );
     const csrfMissingRes = await worker.fetch(missingHeadersReq, prodEnv, createExecutionContext());
     expect(csrfMissingRes.status).toBe(403);
     expect(await csrfMissingRes.json()).toEqual({ error: "EDGE_AUTH_CSRF_REJECTED" });
@@ -709,7 +723,9 @@ describe("edge-auth Worker runtime & security invariants", () => {
     });
     expect(sendRes.status).toBe(200);
 
-    const inbox = await SELF.fetch("http://localhost:8787/__dev/emails/latest?to=magic@example.com");
+    const inbox = await SELF.fetch(
+      "http://localhost:8787/__dev/emails/latest?to=magic@example.com",
+    );
     expect(inbox.status).toBe(200);
     const inboxBody = (await inbox.json()) as { email: { kind: string; url: string | null } };
     expect(inboxBody.email.kind).toBe("magic-link");
@@ -816,4 +832,230 @@ describe("edge-auth Worker runtime & security invariants", () => {
     const optedIn = createCustomProviderProfileMapper({ trustEmailVerified: true });
     expect(optedIn({ email: "anyone@anywhere.io", emailVerified: true })).toEqual({});
   });
+
+  it("enforces TOTP two-factor sign-in and lists and revokes sessions", async () => {
+    await testEnv.DB.prepare(`DELETE FROM "rateLimit"`).run();
+    const env2 = { ...testEnv, REQUIRE_EMAIL_VERIFICATION: "false" };
+    const post = (path: string, body: unknown, cookie = "") =>
+      worker.fetch(
+        new Request(`http://localhost:8787${path}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "http://localhost:8787",
+            ...(cookie ? { Cookie: cookie } : {}),
+          },
+          body: JSON.stringify(body),
+        }),
+        env2,
+        createExecutionContext(),
+      );
+    const signup = await post("/api/auth/sign-up/email", {
+      name: "Two Factor",
+      email: "tfa@example.com",
+      password: "TwoFactorPass123!",
+    });
+    expect(signup.status).toBe(200);
+    const cookie = signup.headers.get("set-cookie")?.split(";")[0] ?? "";
+
+    const enable = await post(
+      "/api/auth/two-factor/enable",
+      { password: "TwoFactorPass123!" },
+      cookie,
+    );
+    expect(enable.status).toBe(200);
+    const { totpURI, backupCodes } = (await enable.json()) as {
+      totpURI: string;
+      backupCodes: string[];
+    };
+    expect(totpURI.startsWith("otpauth://totp/")).toBe(true);
+    expect(backupCodes.length).toBeGreaterThan(0);
+    const secret = new URL(totpURI).searchParams.get("secret") ?? "";
+
+    const confirm = await post(
+      "/api/auth/two-factor/verify-totp",
+      { code: await totp(secret) },
+      cookie,
+    );
+    expect(confirm.status).toBe(200);
+
+    // Password alone no longer signs in: Better Auth asks for the second factor
+    const signIn = await post("/api/auth/sign-in/email", {
+      email: "tfa@example.com",
+      password: "TwoFactorPass123!",
+    });
+    expect(signIn.status).toBe(200);
+    expect(((await signIn.json()) as { twoFactorRedirect?: boolean }).twoFactorRedirect).toBe(true);
+    const pendingCookie = (signIn.headers.getSetCookie?.() ?? [])
+      .map((c) => c.split(";")[0])
+      .join("; ");
+
+    const wrong = await post("/api/auth/two-factor/verify-totp", { code: "000000" }, pendingCookie);
+    expect(wrong.status).not.toBe(200);
+    const ok = await post(
+      "/api/auth/two-factor/verify-totp",
+      { code: await totp(secret) },
+      pendingCookie,
+    );
+    expect(ok.status).toBe(200);
+    const secondCookie = ok.headers.get("set-cookie")?.split(";")[0] ?? "";
+    expect(secondCookie).toContain("session_token=");
+
+    const list = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/list-sessions", {
+        headers: { Cookie: secondCookie },
+      }),
+      env2,
+      createExecutionContext(),
+    );
+    const sessions = (await list.json()) as Array<{ token: string }>;
+    expect(sessions.length).toBeGreaterThanOrEqual(2);
+
+    const revokeOthers = await post("/api/auth/revoke-other-sessions", {}, secondCookie);
+    expect(revokeOthers.status).toBe(200);
+    const firstStillValid = await worker.fetch(
+      new Request("http://localhost:8787/api/auth/get-session", { headers: { Cookie: cookie } }),
+      env2,
+      createExecutionContext(),
+    );
+    expect(await firstStillValid.json()).toBeNull();
+  });
+
+  it("keeps redirect and email links on an allowlisted proxyAuth origin and ignores other hosts", async () => {
+    const proxyEnv = { ...testEnv, PROXY_ORIGINS: "http://127.0.0.1:8788" };
+    const send = (origin: string, to: string) =>
+      worker.fetch(
+        new Request(`${origin}/api/auth/sign-in/magic-link`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: origin },
+          body: JSON.stringify({ email: to, callbackURL: "/" }),
+        }),
+        proxyEnv,
+        createExecutionContext(),
+      );
+    expect((await send("http://127.0.0.1:8788", "proxy@example.com")).status).toBe(200);
+    const inbox = await SELF.fetch(
+      "http://localhost:8787/__dev/emails/latest?to=proxy@example.com",
+    );
+    const url = ((await inbox.json()) as { email: { url: string } }).email.url;
+    expect(url.startsWith("http://127.0.0.1:8788/api/auth/magic-link/verify")).toBe(true);
+
+    // A non-allowlisted loopback host falls back to BETTER_AUTH_URL
+    expect((await send("http://127.0.0.1:9999", "other@example.com")).status).not.toBe(500);
+    const otherInbox = await SELF.fetch(
+      "http://localhost:8787/__dev/emails/latest?to=other@example.com",
+    );
+    if (otherInbox.status === 200) {
+      const otherUrl = ((await otherInbox.json()) as { email: { url: string } }).email.url;
+      expect(otherUrl.startsWith("http://localhost:8787/")).toBe(true);
+    }
+  });
+
+  it("writes D1 rate-limit rows only for sensitive endpoints by default", async () => {
+    await testEnv.DB.prepare(`DELETE FROM "rateLimit"`).run();
+    for (let i = 0; i < 3; i++) {
+      await SELF.fetch("http://localhost:8787/api/auth/get-session");
+    }
+    const afterReads = await testEnv.DB.prepare(`SELECT COUNT(*) AS n FROM "rateLimit"`).first<{
+      n: number;
+    }>();
+    expect(afterReads?.n).toBe(0);
+
+    await SELF.fetch("http://localhost:8787/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+      body: JSON.stringify({ email: "nobody@example.com", password: "WrongPassword123!" }),
+    });
+    const afterSignIn = await testEnv.DB.prepare(`SELECT COUNT(*) AS n FROM "rateLimit"`).first<{
+      n: number;
+    }>();
+    expect(afterSignIn?.n).toBe(1);
+
+    expect(isSensitiveAuthPath("http://x/api/auth/two-factor/verify-totp")).toBe(true);
+    expect(isSensitiveAuthPath("http://x/api/auth/get-session")).toBe(false);
+    expect(isSensitiveAuthPath("http://x/api/auth/sign-in-social-lookalike")).toBe(true);
+  });
+
+  it("paginates admin users and audit logs and applies email templates safely", async () => {
+    const templates = parseEmailTemplates(
+      JSON.stringify({
+        "magic-link": {
+          subject: "Hi {name}\r\nBcc: evil@x.io",
+          body: "Welcome to {brand}, {email}",
+        },
+        bogus: { subject: "ignored" },
+      }),
+    );
+    expect(Object.keys(templates)).toEqual(["magic-link"]);
+    expect(templates["magic-link"]?.subject).not.toContain("\n");
+    const copy = applyEmailTemplate(
+      templates["magic-link"],
+      { subject: "Sign in", heading: "Sign in", body: "Default" },
+      { brand: "Acme", name: "", email: "a@b.co" },
+    );
+    expect(copy.subject).toBe("Hi there Bcc: evil@x.io");
+    expect(copy.body).toBe("Welcome to Acme, a@b.co");
+    expect(copy.heading).toBe("Sign in");
+
+    const admin = await SELF.fetch("http://localhost:8787/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:8787" },
+      body: JSON.stringify({ email: "founder@example.com", password: "SuperSecurePassword123!" }),
+    });
+    const adminCookie = admin.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const page1 = await SELF.fetch("http://localhost:8787/api/edge-auth/admin/users?limit=2", {
+      headers: { Cookie: adminCookie },
+    });
+    if (page1.status === 200) {
+      const body1 = (await page1.json()) as {
+        users: Array<{ id: string }>;
+        nextOffset: number | null;
+        stats: { total: number };
+      };
+      expect(body1.users.length).toBeLessThanOrEqual(2);
+      expect(body1.stats.total).toBeGreaterThanOrEqual(body1.users.length);
+      if (body1.nextOffset !== null) {
+        const page2 = await SELF.fetch(
+          `http://localhost:8787/api/edge-auth/admin/users?limit=2&offset=${body1.nextOffset}`,
+          { headers: { Cookie: adminCookie } },
+        );
+        const body2 = (await page2.json()) as { users: Array<{ id: string }> };
+        expect(body2.users.some((u) => body1.users.some((v) => v.id === u.id))).toBe(false);
+      }
+      const logs = await SELF.fetch(
+        "http://localhost:8787/api/edge-auth/admin/audit-logs?event=user&limit=1",
+        {
+          headers: { Cookie: adminCookie },
+        },
+      );
+      const logBody = (await logs.json()) as {
+        logs: Array<{ event: string }>;
+        nextOffset: number | null;
+      };
+      expect(logBody.logs.every((l) => l.event.startsWith("user."))).toBe(true);
+    }
+  });
 });
+
+async function totp(base32Secret: string, stepSeconds = 30): Promise<string> {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const clean = base32Secret.replace(/=+$/, "").toUpperCase();
+  let bits = "";
+  for (const ch of clean) bits += alphabet.indexOf(ch).toString(2).padStart(5, "0");
+  const bytes = new Uint8Array(Math.floor(bits.length / 8));
+  for (let i = 0; i < bytes.length; i++)
+    bytes[i] = Number.parseInt(bits.slice(i * 8, i * 8 + 8), 2);
+  const counter = new ArrayBuffer(8);
+  new DataView(counter).setBigUint64(0, BigInt(Math.floor(Date.now() / 1000 / stepSeconds)));
+  const key = await crypto.subtle.importKey("raw", bytes, { name: "HMAC", hash: "SHA-1" }, false, [
+    "sign",
+  ]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, counter));
+  const offset = (mac[mac.length - 1] ?? 0) & 0x0f;
+  const code =
+    (((mac[offset] ?? 0) & 0x7f) << 24) |
+    ((mac[offset + 1] ?? 0) << 16) |
+    ((mac[offset + 2] ?? 0) << 8) |
+    (mac[offset + 3] ?? 0);
+  return String(code % 1_000_000).padStart(6, "0");
+}

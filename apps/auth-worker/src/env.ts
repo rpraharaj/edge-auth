@@ -19,6 +19,8 @@ export interface EdgeAuthEnv {
   BETTER_AUTH_SECRETS?: string;
   BETTER_AUTH_URL?: string;
   TRUSTED_ORIGINS?: string;
+  PROXY_ORIGINS?: string;
+  D1_RATE_LIMIT?: string;
   COOKIE_DOMAIN?: string;
 
   // Admin & Access Policies
@@ -97,6 +99,7 @@ export interface EdgeAuthEnv {
   EMAIL_FROM?: string;
   EMAIL_REPLY_TO?: string;
   EMAIL_SECURITY_ALERTS?: string;
+  EMAIL_TEMPLATES?: string;
   RESEND_API_KEY?: string;
   EMAIL_WEBHOOK_URL?: string;
   EMAIL_WEBHOOK_SECRET?: string;

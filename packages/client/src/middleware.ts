@@ -1,8 +1,4 @@
-import {
-  extractAuthHeaders,
-  type EdgeAuthRpc,
-  type VerifiedIdentity,
-} from "./rpc.js";
+import { extractAuthHeaders, type EdgeAuthRpc, type VerifiedIdentity } from "./rpc.js";
 
 export interface AuthenticateRequestOptions {
   /** Allow API keys via `x-api-key` or `Authorization: Bearer <key>` (default: true). */
@@ -30,7 +26,7 @@ function extractApiKey(request: Request): string | null {
   if (headerKey) return headerKey;
 
   const auth = request.headers.get("authorization")?.trim();
-  if (auth && auth.toLowerCase().startsWith("bearer ")) {
+  if (auth?.toLowerCase().startsWith("bearer ")) {
     const token = auth.slice(7).trim();
     // Distinguish prefixed API keys (e.g., ea_...) from session/JWT bearer tokens
     if (token.startsWith("ea_")) {

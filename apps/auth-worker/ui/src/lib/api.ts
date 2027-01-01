@@ -31,6 +31,7 @@ export interface SessionData {
     emailVerified: boolean;
     role?: string;
     banned?: boolean;
+    twoFactorEnabled?: boolean;
   };
   session: {
     id: string;
@@ -173,7 +174,9 @@ export async function signInWithPasskey(): Promise<{ ok: boolean; error?: string
     }
 
     const pkc = PublicKeyCredential as unknown as {
-      parseRequestOptionsFromJSON?: (json: Record<string, unknown>) => PublicKeyCredentialRequestOptions;
+      parseRequestOptionsFromJSON?: (
+        json: Record<string, unknown>,
+      ) => PublicKeyCredentialRequestOptions;
     };
 
     const publicKey: PublicKeyCredentialRequestOptions = pkc.parseRequestOptionsFromJSON
@@ -184,12 +187,16 @@ export async function signInWithPasskey(): Promise<{ ok: boolean; error?: string
           timeout: typeof optionsJson.timeout === "number" ? optionsJson.timeout : undefined,
           userVerification: optionsJson.userVerification as UserVerificationRequirement | undefined,
           allowCredentials: Array.isArray(optionsJson.allowCredentials)
-            ? (optionsJson.allowCredentials as Array<{ id: string; type: PublicKeyCredentialType; transports?: AuthenticatorTransport[] }>).map(
-                (c) => ({
-                  ...c,
-                  id: base64UrlToBuffer(c.id),
-                }),
-              )
+            ? (
+                optionsJson.allowCredentials as Array<{
+                  id: string;
+                  type: PublicKeyCredentialType;
+                  transports?: AuthenticatorTransport[];
+                }>
+              ).map((c) => ({
+                ...c,
+                id: base64UrlToBuffer(c.id),
+              }))
             : undefined,
         };
 
@@ -228,7 +235,9 @@ export async function signInWithPasskey(): Promise<{ ok: boolean; error?: string
   }
 }
 
-export async function registerPasskey(passkeyName?: string): Promise<{ ok: boolean; error?: string }> {
+export async function registerPasskey(
+  passkeyName?: string,
+): Promise<{ ok: boolean; error?: string }> {
   if (!isPasskeySupported()) {
     return { ok: false, error: "Passkeys are not supported in this browser." };
   }
@@ -248,7 +257,9 @@ export async function registerPasskey(passkeyName?: string): Promise<{ ok: boole
     }
 
     const pkc = PublicKeyCredential as unknown as {
-      parseCreationOptionsFromJSON?: (json: Record<string, unknown>) => PublicKeyCredentialCreationOptions;
+      parseCreationOptionsFromJSON?: (
+        json: Record<string, unknown>,
+      ) => PublicKeyCredentialCreationOptions;
     };
 
     const userObj = optionsJson.user as { id: string; name: string; displayName: string };
@@ -296,7 +307,8 @@ export async function registerPasskey(passkeyName?: string): Promise<{ ok: boole
       response: {
         clientDataJSON: bufferToBase64Url(attestation.clientDataJSON),
         attestationObject: bufferToBase64Url(attestation.attestationObject),
-        transports: typeof attestation.getTransports === "function" ? attestation.getTransports() : undefined,
+        transports:
+          typeof attestation.getTransports === "function" ? attestation.getTransports() : undefined,
       },
       clientExtensionResults: cred.getClientExtensionResults(),
     };

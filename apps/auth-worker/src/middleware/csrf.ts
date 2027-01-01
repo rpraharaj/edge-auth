@@ -14,10 +14,7 @@ import type { ResolvedEdgeAuthConfig } from "../config.js";
  *    - `Sec-Fetch-Site: same-site` (sibling subdomain) is REJECTED unless matched by Origin/Referer.
  *    - Cookie-authenticated mutations in production MUST fail closed (never allow missing headers).
  */
-export function isCsrfRequestAllowed(
-  request: Request,
-  config: ResolvedEdgeAuthConfig,
-): boolean {
+export function isCsrfRequestAllowed(request: Request, config: ResolvedEdgeAuthConfig): boolean {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
     return true;

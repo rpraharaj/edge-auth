@@ -18,9 +18,11 @@ import {
   Plus,
   Shield,
 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiKeysPanel } from "../components/ApiKeysPanel.js";
 import { OtpInput } from "../components/OtpInput.js";
+import { SessionsPanel } from "../components/SessionsPanel.js";
+import { TwoFactorPanel } from "../components/TwoFactorPanel.js";
 import { SocialProviderIcon } from "../components/SocialIcons.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
 import { TurnstileWidget } from "../components/TurnstileWidget.js";
@@ -35,7 +37,8 @@ import {
   signInWithPasskey,
 } from "../lib/api.js";
 
-type AuthMode = "sign-in" | "sign-up" | "magic-link" | "email-otp" | "forgot" | "reset-password";
+type AuthMode =
+  "sign-in" | "sign-up" | "magic-link" | "email-otp" | "forgot" | "reset-password" | "two-factor";
 
 interface AuthViewProps {
   config: PublicAuthConfig;
@@ -112,6 +115,9 @@ export function AuthView({
   const [password, setPassword] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
+  const [useBackupCode, setUseBackupCode] = useState(false);
+  const [backupCode, setBackupCode] = useState("");
+  const [trustDevice, setTrustDevice] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -149,6 +155,52 @@ export function AuthView({
     [config.passkeys],
   );
 
+  // Signed-in account facts: does the user have a password, and how many passkeys
+  const [accountInfo, setAccountInfo] = useState<{
+    hasPassword: boolean;
+    passkeyCount: number;
+  } | null>(null);
+  const [passkeyPromptDismissed, setPasskeyPromptDismissed] = useState(() => {
+    try {
+      return localStorage.getItem("edge-auth-passkey-prompt") === "dismissed";
+    } catch {
+      return false;
+    }
+  });
+  const sessionUserId = session?.user.id;
+  const refreshAccountInfo = useCallback(async () => {
+    if (!sessionUserId) {
+      setAccountInfo(null);
+      return;
+    }
+    const [accountsRes, passkeysRes] = await Promise.all([
+      fetch("/api/auth/list-accounts", { credentials: "include" }).catch(() => null),
+      fetch("/api/auth/passkey/list-user-passkeys", { credentials: "include" }).catch(() => null),
+    ]);
+    const accounts = accountsRes?.ok
+      ? ((await accountsRes.json().catch(() => [])) as Array<{ providerId?: string }>)
+      : [];
+    const passkeys = passkeysRes?.ok
+      ? ((await passkeysRes.json().catch(() => [])) as unknown[])
+      : [];
+    setAccountInfo({
+      hasPassword: accounts.some((a) => a.providerId === "credential"),
+      passkeyCount: Array.isArray(passkeys) ? passkeys.length : 0,
+    });
+  }, [sessionUserId]);
+  useEffect(() => {
+    void refreshAccountInfo();
+  }, [refreshAccountInfo]);
+
+  const dismissPasskeyPrompt = () => {
+    setPasskeyPromptDismissed(true);
+    try {
+      localStorage.setItem("edge-auth-passkey-prompt", "dismissed");
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const strength = useMemo(() => evaluatePasswordStrength(password), [password]);
 
   const actionName =
@@ -185,6 +237,33 @@ export function AuthView({
           setMessage({
             kind: "error",
             text: extractApiError(res.data, "Invalid email or password."),
+          });
+          return;
+        }
+        if ((res.data as { twoFactorRedirect?: boolean }).twoFactorRedirect) {
+          setPassword("");
+          setOtpCode("");
+          setBackupCode("");
+          setUseBackupCode(false);
+          setMode("two-factor");
+          return;
+        }
+        onToast("success", "Signed in successfully.");
+        await onSessionChange();
+      } else if (mode === "two-factor") {
+        const res = useBackupCode
+          ? await postAuthJson("/api/auth/two-factor/verify-backup-code", {
+              code: backupCode.trim(),
+              trustDevice,
+            })
+          : await postAuthJson("/api/auth/two-factor/verify-totp", {
+              code: otpCode,
+              trustDevice,
+            });
+        if (!res.ok) {
+          setMessage({
+            kind: "error",
+            text: extractApiError(res.data, "That code did not work. Try again."),
           });
           return;
         }
@@ -363,6 +442,7 @@ export function AuthView({
         return;
       }
       onToast("success", "Passkey registered on this device.");
+      await refreshAccountInfo();
     } finally {
       setPasskeyBusy(false);
     }
@@ -390,7 +470,9 @@ export function AuthView({
             <KeyRound className="h-3.5 w-3.5" strokeWidth={2.25} />
           </span>
         )}
-        <span className="truncate text-[15px] font-semibold tracking-tight">{config.brandName}</span>
+        <span className="truncate text-[15px] font-semibold tracking-tight">
+          {config.brandName}
+        </span>
       </div>
       <div className="flex items-center gap-1">
         {config.devInboxEnabled && (
@@ -478,6 +560,43 @@ export function AuthView({
               )}
             </section>
 
+            {passkeysAvailable &&
+              accountInfo !== null &&
+              accountInfo.passkeyCount === 0 &&
+              !passkeyPromptDismissed && (
+                <section className="ea-alert ea-alert-info ea-rise items-center justify-between gap-3 p-4">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <Fingerprint
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      style={{ color: "var(--brand-accent-text)" }}
+                    />
+                    <div className="min-w-0">
+                      <div className="font-medium">Sign in faster with a passkey</div>
+                      <p className="text-[13px]" style={{ color: "var(--text-secondary)" }}>
+                        Use your fingerprint, face or device PIN next time.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={dismissPasskeyPrompt}
+                      className="ea-btn-ghost min-h-8 px-2.5 text-[13px]"
+                    >
+                      Not now
+                    </button>
+                    <button
+                      type="button"
+                      disabled={passkeyBusy}
+                      onClick={() => void handleAddPasskey()}
+                      className="ea-btn-primary min-h-8 px-3 text-[13px]"
+                    >
+                      Add passkey
+                    </button>
+                  </div>
+                </section>
+              )}
+
             {/* Security */}
             <section className="ea-card overflow-hidden">
               <h2 className="px-5 pt-5 text-sm font-semibold sm:px-6">Security</h2>
@@ -509,7 +628,12 @@ export function AuthView({
                         className="h-4 w-4 shrink-0"
                         style={{ color: "var(--text-tertiary)" }}
                       />
-                      <span className="text-sm">Passkey</span>
+                      <span className="text-sm">Passkeys</span>
+                      {accountInfo && accountInfo.passkeyCount > 0 && (
+                        <span className="ea-badge ea-badge-success tabular-nums">
+                          {accountInfo.passkeyCount} saved
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -522,13 +646,22 @@ export function AuthView({
                     </button>
                   </li>
                 )}
+                <TwoFactorPanel
+                  enabled={Boolean(session.user.twoFactorEnabled)}
+                  hasPassword={accountInfo?.hasPassword ?? false}
+                  onChanged={onSessionChange}
+                  onToast={onToast}
+                />
                 <li
                   className="flex items-center justify-between gap-3 border-t px-5 py-3 sm:hidden"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <LogOut className="h-4 w-4 shrink-0" style={{ color: "var(--text-tertiary)" }} />
-                    <span className="text-sm">This device</span>
+                    <LogOut
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--text-tertiary)" }}
+                    />
+                    <span className="text-sm">Current session</span>
                   </div>
                   <button
                     type="button"
@@ -541,6 +674,8 @@ export function AuthView({
                 </li>
               </ul>
             </section>
+
+            <SessionsPanel currentSessionId={session.session.id} onToast={onToast} />
 
             <ApiKeysPanel onToast={onToast} />
           </div>
@@ -557,38 +692,45 @@ export function AuthView({
     config.passwordLogin && config.allowSignup && (mode === "sign-in" || mode === "sign-up");
 
   const heading =
-    mode === "sign-in"
-      ? "Welcome back"
-      : mode === "sign-up"
-        ? "Create your account"
-        : mode === "magic-link"
-          ? "Sign in with a magic link"
-          : mode === "email-otp"
-            ? otpSent
-              ? "Check your inbox"
-              : "Sign in with a code"
-            : mode === "reset-password"
-              ? "Set a new password"
-              : "Reset your password";
+    mode === "two-factor"
+      ? "Two-step check"
+      : mode === "sign-in"
+        ? "Welcome back"
+        : mode === "sign-up"
+          ? "Create your account"
+          : mode === "magic-link"
+            ? "Sign in with a magic link"
+            : mode === "email-otp"
+              ? otpSent
+                ? "Check your inbox"
+                : "Sign in with a code"
+              : mode === "reset-password"
+                ? "Set a new password"
+                : "Reset your password";
 
   const subheading =
-    mode === "sign-in"
-      ? `Sign in to continue to ${config.brandName}.`
-      : mode === "sign-up"
-        ? `Get started with ${config.brandName}.`
-        : mode === "magic-link"
-          ? "We'll email you a one-click sign-in link."
-          : mode === "email-otp"
-            ? otpSent
-              ? `Enter the 6-digit code we sent to ${email}.`
-              : "We'll email you a 6-digit code."
-            : mode === "reset-password"
-              ? "Choose a strong password for your account."
-              : "We'll email you a link to reset it.";
+    mode === "two-factor"
+      ? useBackupCode
+        ? "Enter one of your saved backup codes."
+        : "Enter the 6-digit code from your authenticator app."
+      : mode === "sign-in"
+        ? `Sign in to continue to ${config.brandName}.`
+        : mode === "sign-up"
+          ? `Get started with ${config.brandName}.`
+          : mode === "magic-link"
+            ? "We'll email you a one-click sign-in link."
+            : mode === "email-otp"
+              ? otpSent
+                ? `Enter the 6-digit code we sent to ${email}.`
+                : "We'll email you a 6-digit code."
+              : mode === "reset-password"
+                ? "Choose a strong password for your account."
+                : "We'll email you a link to reset it.";
 
   const hasSocialOrPasskey =
     mode !== "reset-password" &&
     mode !== "forgot" &&
+    mode !== "two-factor" &&
     !(mode === "email-otp" && otpSent) &&
     (config.socialProviders.length > 0 || (passkeysAvailable && mode === "sign-in"));
 
@@ -601,13 +743,13 @@ export function AuthView({
     }));
 
   const altMethods = [
-    mode !== "sign-in" && config.passwordLogin && !showSegmentedTabs
+    (mode !== "sign-in" && config.passwordLogin && !showSegmentedTabs) || mode === "two-factor"
       ? { id: "sign-in" as const, label: "Back to sign in", Icon: ArrowLeft }
       : null,
-    config.emailOtp && mode !== "email-otp" && mode !== "reset-password"
+    config.emailOtp && mode !== "email-otp" && mode !== "reset-password" && mode !== "two-factor"
       ? { id: "email-otp" as const, label: "Email code", Icon: Hash }
       : null,
-    config.magicLink && mode !== "magic-link" && mode !== "reset-password"
+    config.magicLink && mode !== "magic-link" && mode !== "reset-password" && mode !== "two-factor"
       ? { id: "magic-link" as const, label: "Magic link", Icon: Mail }
       : null,
   ].filter((m): m is NonNullable<typeof m> => m !== null);
@@ -620,7 +762,10 @@ export function AuthView({
         <section className="ea-card ea-rise p-6 sm:p-8">
           <div className="mb-6">
             <h1 className="text-[22px] font-semibold leading-tight tracking-tight">{heading}</h1>
-            <p className="mt-1.5 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+            <p
+              className="mt-1.5 text-sm leading-relaxed"
+              style={{ color: "var(--text-secondary)" }}
+            >
               {subheading}
             </p>
           </div>
@@ -671,54 +816,109 @@ export function AuthView({
               </div>
             )}
 
-            {mode !== "reset-password" && !(mode === "email-otp" && otpSent) && (
-              <div>
-                <label htmlFor="email" className="ea-label">
-                  Email
-                </label>
-                <input
-                  id="email"
-                  name="email"
-                  type="email"
-                  autoComplete={
-                    mode === "sign-in" && passkeysAvailable
-                      ? "username webauthn"
-                      : mode === "sign-up"
-                        ? "email"
-                        : "username"
-                  }
-                  spellCheck={false}
-                  placeholder="you@company.com"
-                  enterKeyHint={mode === "sign-in" || mode === "sign-up" ? "next" : "done"}
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="ea-input"
-                />
-                {discoveredSso && (
-                  <div className="ea-alert ea-alert-info ea-rise mt-2.5 items-center justify-between">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <Building2
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: "var(--brand-accent-text)" }}
-                      />
-                      <span className="truncate text-[13px]">
-                        Your organization uses <strong>{discoveredSso.name}</strong>
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busy || passkeyBusy}
-                      onClick={() => void handleSocialSignIn(discoveredSso.id)}
-                      className="ea-btn-primary min-h-8 shrink-0 px-3 text-xs"
-                    >
-                      Continue
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
+            {mode === "two-factor" && (
+              <div className="space-y-3">
+                {useBackupCode ? (
+                  <div>
+                    <label htmlFor="backup-code" className="ea-label">
+                      Backup code
+                    </label>
+                    <input
+                      id="backup-code"
+                      type="text"
+                      autoComplete="one-time-code"
+                      spellCheck={false}
+                      required
+                      value={backupCode}
+                      onChange={(e) => setBackupCode(e.target.value)}
+                      className="ea-input font-mono"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label htmlFor="otp-code" className="ea-label">
+                      Authenticator code
+                    </label>
+                    <OtpInput value={otpCode} onChange={setOtpCode} disabled={busy} />
                   </div>
                 )}
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    className="flex items-center gap-2 text-[13px]"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={trustDevice}
+                      onChange={(e) => setTrustDevice(e.target.checked)}
+                      className="h-4 w-4 accent-[var(--brand-accent)]"
+                    />
+                    Trust this device for 30 days
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUseBackupCode((prev) => !prev);
+                      setMessage(null);
+                    }}
+                    className="ea-link inline-flex min-h-9 items-center px-1 text-xs"
+                  >
+                    {useBackupCode ? "Use app code" : "Use a backup code"}
+                  </button>
+                </div>
               </div>
             )}
+
+            {mode !== "reset-password" &&
+              mode !== "two-factor" &&
+              !(mode === "email-otp" && otpSent) && (
+                <div>
+                  <label htmlFor="email" className="ea-label">
+                    Email
+                  </label>
+                  <input
+                    id="email"
+                    name="email"
+                    type="email"
+                    autoComplete={
+                      mode === "sign-in" && passkeysAvailable
+                        ? "username webauthn"
+                        : mode === "sign-up"
+                          ? "email"
+                          : "username"
+                    }
+                    spellCheck={false}
+                    placeholder="you@company.com"
+                    enterKeyHint={mode === "sign-in" || mode === "sign-up" ? "next" : "done"}
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="ea-input"
+                  />
+                  {discoveredSso && (
+                    <div className="ea-alert ea-alert-info ea-rise mt-2.5 items-center justify-between">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Building2
+                          className="h-4 w-4 shrink-0"
+                          style={{ color: "var(--brand-accent-text)" }}
+                        />
+                        <span className="truncate text-[13px]">
+                          Your organization uses <strong>{discoveredSso.name}</strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy || passkeyBusy}
+                        onClick={() => void handleSocialSignIn(discoveredSso.id)}
+                        className="ea-btn-primary min-h-8 shrink-0 px-3 text-xs"
+                      >
+                        Continue
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
             {mode === "email-otp" && otpSent && (
               <div>
@@ -797,7 +997,10 @@ export function AuthView({
                         />
                       ))}
                     </div>
-                    <span className="w-12 text-right text-xs font-medium" style={{ color: strength.color }}>
+                    <span
+                      className="w-12 text-right text-xs font-medium"
+                      style={{ color: strength.color }}
+                    >
                       {strength.label}
                     </span>
                   </div>
@@ -807,6 +1010,7 @@ export function AuthView({
 
             {config.turnstileSiteKey &&
               mode !== "reset-password" &&
+              mode !== "two-factor" &&
               !(mode === "email-otp" && otpSent) && (
                 <TurnstileWidget
                   siteKey={config.turnstileSiteKey}
@@ -837,19 +1041,21 @@ export function AuthView({
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               {busy
                 ? "Please wait"
-                : mode === "sign-in"
-                  ? "Sign in"
-                  : mode === "sign-up"
-                    ? "Create account"
-                    : mode === "magic-link"
-                      ? "Send magic link"
-                      : mode === "email-otp"
-                        ? otpSent
-                          ? "Verify and sign in"
-                          : "Send code"
-                        : mode === "reset-password"
-                          ? "Update password"
-                          : "Send reset link"}
+                : mode === "two-factor"
+                  ? "Verify"
+                  : mode === "sign-in"
+                    ? "Sign in"
+                    : mode === "sign-up"
+                      ? "Create account"
+                      : mode === "magic-link"
+                        ? "Send magic link"
+                        : mode === "email-otp"
+                          ? otpSent
+                            ? "Verify and sign in"
+                            : "Send code"
+                          : mode === "reset-password"
+                            ? "Update password"
+                            : "Send reset link"}
             </button>
           </form>
 

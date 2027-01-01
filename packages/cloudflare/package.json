@@ -8,7 +8,15 @@
     "url": "https://github.com/rpraharaj/edge-auth.git",
     "directory": "packages/cloudflare"
   },
-  "keywords": ["better-auth", "cloudflare", "cloudflare-workers", "d1", "turnstile", "auth", "durable-objects"],
+  "keywords": [
+    "better-auth",
+    "cloudflare",
+    "cloudflare-workers",
+    "d1",
+    "turnstile",
+    "auth",
+    "durable-objects"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -22,7 +30,10 @@
       "import": "./dist/do/index.js"
     }
   },
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -35,5 +46,12 @@
     "@cloudflare/workers-types": {
       "optional": true
     }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

@@ -87,7 +87,7 @@ export async function checkEdgeRateLimit(
     const result = await binding.limit({ key });
     return { allowed: result.success === true, skipped: false };
   } catch {
-    return { allowed: options.failClosed ? false : true, skipped: true };
+    return { allowed: !options.failClosed, skipped: true };
   }
 }
 
@@ -96,7 +96,10 @@ export async function checkEdgeRateLimit(
  * Returns null if Content-Length or actual byte count exceeds `maxBytes`.
  */
 export async function readBoundedText(
-  request: { headers: { get(name: string): string | null }; body: ReadableStream<Uint8Array> | null },
+  request: {
+    headers: { get(name: string): string | null };
+    body: ReadableStream<Uint8Array> | null;
+  },
   maxBytes: number,
 ): Promise<{ ok: true; text: string } | { ok: false; status: 413 }> {
   const contentLength = request.headers.get("content-length");

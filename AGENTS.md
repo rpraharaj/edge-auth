@@ -16,9 +16,11 @@ Guidance for coding agents working in or integrating `edge-auth`.
 
 ```bash
 pnpm install              # Install all workspace dependencies
+pnpm lint                 # Biome lint + format check (pnpm lint:fix to apply)
 pnpm typecheck            # Strict TypeScript check across all packages
 pnpm build                # Build packages + Static Assets UI
 pnpm test                 # Run unit + Cloudflare Workers runtime tests
+pnpm test:e2e             # Playwright browser tests (run pnpm build first)
 pnpm dev                  # Local Worker dev (apply local D1 migrations first)
 pnpm db:migrate:local     # Apply D1 migrations locally
 pnpm db:migrate:remote    # Apply D1 migrations to remote D1
@@ -35,4 +37,4 @@ pnpm deploy               # Build + remote D1 migrations + wrangler deploy
 6. **Always use SHA-256 + `crypto.subtle.timingSafeEqual()` for secret/signature comparisons**, and `crypto.randomUUID()` / `crypto.getRandomValues()` (never `Math.random()`).
 7. **Always attach background tasks via `ctx.waitUntil(...)` (never destructure `ctx`)** and never call `ctx.passThroughOnException()`.
 8. **Never add KV or mandatory Durable Objects to the default `wrangler.jsonc`.** Default deployment must remain **1 Worker + 1 D1 database** (\$0 Free Tier compatible).
-9. **Keep `apps/auth-worker/migrations/0001_better_auth.sql` aligned with Better Auth 1.7+** and add custom indexes/tables in `0002_indexes_audit.sql`.
+9. **Keep `apps/auth-worker/migrations/0001_better_auth.sql` aligned with Better Auth 1.7+** and add custom indexes/tables in `0002_indexes_audit.sql`; plugin tables get their own numbered migration (`0003_organizations.sql`, `0004_two_factor.sql`) mirrored in `src/db/auto-migrate.ts`.

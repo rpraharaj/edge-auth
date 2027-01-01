@@ -83,13 +83,10 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
     if (!pendingRevoke) return;
     setBusy(true);
     try {
-      const res = await fetch(
-        `/api/edge-auth/api-keys/${encodeURIComponent(pendingRevoke.id)}`,
-        {
-          method: "DELETE",
-          credentials: "include",
-        },
-      );
+      const res = await fetch(`/api/edge-auth/api-keys/${encodeURIComponent(pendingRevoke.id)}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
       if (res.ok) {
         onToast?.("success", `Revoked "${pendingRevoke.name || "API Key"}".`);
         await loadKeys();
@@ -164,7 +161,11 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
           </div>
         </div>
         <div className="flex justify-end">
-          <button type="submit" disabled={busy} className="ea-btn-primary min-h-9 px-3.5 text-[13px]">
+          <button
+            type="submit"
+            disabled={busy}
+            className="ea-btn-primary min-h-9 px-3.5 text-[13px]"
+          >
             <Plus className="h-3.5 w-3.5" />
             Create key
           </button>
@@ -222,7 +223,10 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium">{k.name || "API key"}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                    <span
+                      className="font-mono text-[11px]"
+                      style={{ color: "var(--text-tertiary)" }}
+                    >
                       {k.start ?? "ea_"}...
                     </span>
                     {k.scopes.map((scope) => (

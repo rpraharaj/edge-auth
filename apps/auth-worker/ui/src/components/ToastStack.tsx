@@ -25,7 +25,11 @@ export function ToastStack({
           key={t.id}
           role="status"
           className="ea-rise pointer-events-auto flex w-full max-w-sm items-center gap-2.5 rounded-xl border px-3.5 py-3 text-sm"
-          style={{ background: "var(--bg-surface-elevated)", borderColor: "var(--border-subtle)", boxShadow: "var(--shadow-pop)" }}
+          style={{
+            background: "var(--bg-surface-elevated)",
+            borderColor: "var(--border-subtle)",
+            boxShadow: "var(--shadow-pop)",
+          }}
         >
           {t.kind === "success" ? (
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />

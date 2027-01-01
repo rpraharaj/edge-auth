@@ -95,7 +95,7 @@ flowchart TB
 
 ### For Humans (Developers & End-Users)
 - **One-Click Deploy to Cloudflare OR Self-Host via `workerd`:** Deploy globally to Cloudflare Workers + D1 in one click, **or** self-host the exact same codebase on your own Docker / Kubernetes / VPC infrastructure using Cloudflare's open-source `workerd` runtime ([`docs/self-hosting-workerd.md`](./docs/self-hosting-workerd.md)).
-- **Complete Auth Flows Out of the Box:** Email + Password (with zero-downtime `pbkdf2` ↔ `scrypt` migration), Password Reset, Email Verification, Magic Links, 6-Digit Email OTP, Passkeys (WebAuthn), **16 Zero-Code OAuth Providers**, **Unlimited Custom OIDC SSO** with email-domain auto-discovery, opt-in **Multi-Tenant Organizations & RBAC**, opt-in Anonymous → Upgraded Guest accounts (`ANONYMOUS_LOGIN=true`), and Domain-Restricted / Invite-Only signups.
+- **Complete Auth Flows Out of the Box:** Email + Password (with zero-downtime `pbkdf2` ↔ `scrypt` migration), Password Reset, Email Verification, Magic Links, 6-Digit Email OTP, Passkeys (WebAuthn), **TOTP two-step sign-in with backup codes**, **16 Zero-Code OAuth Providers**, **Unlimited Custom OIDC SSO** with email-domain auto-discovery, opt-in **Multi-Tenant Organizations & RBAC**, opt-in Anonymous → Upgraded Guest accounts (`ANONYMOUS_LOGIN=true`), and Domain-Restricted / Invite-Only signups.
 - **Zero-Rebuild Runtime Branding & Toggles:** Flip OAuth secrets, `ORGANIZATIONS_ENABLED`, `BRAND_NAME`, `BRAND_LOGO_URL`, `BRAND_ACCENT_COLOR`, `PASSWORD_LOGIN=false`, or `HOSTED_UI_ENABLED=false` (headless mode) via env vars—UI updates automatically with zero rebuilds.
 - **Hosted Login UI & Admin Dashboard (0ms Worker CPU):** Served from Cloudflare Workers Static Assets with native `color-scheme` light/dark theming, accessible autofill forms, user search/ban/instant-revoke, **Providers & Setup**, **Doctor Diagnostics**, **Audit Logs**, self-service **Agent API Keys**, and a live **"Connect Your App"** code generator.
 - **Zero-Account Local Dev Inbox (`/__dev/emails`):** Inspect verification links, magic links, org invites, and 6-digit OTPs right in your browser during `pnpm dev`.
@@ -229,7 +229,7 @@ app.get(
 export default app;
 ```
 
-**What `proxyAuth()` covers:** API-style flows that complete in the same request — email/password, email OTP, sessions, sign-out, and passkeys — get first-party cookies on the consumer origin. Redirect-based flows (OAuth/OIDC callbacks, magic links, email-verification and reset links) still complete on `BETTER_AUTH_URL`, so their session cookie lands on the edge-auth origin. For those, either serve edge-auth on a subdomain of your app with `COOKIE_DOMAIN`, or host the login UI on edge-auth itself. For passkeys from a consumer origin, list that origin exactly in `TRUSTED_ORIGINS` and set `PASSKEY_RP_ID` to a registrable parent domain shared by both origins.
+**Full first-party flows with `proxyAuth()`:** list each consumer origin in `PROXY_ORIGINS` (exact origins, comma-separated). A request that arrives through `proxyAuth()` on one of those origins uses it as the Better Auth base URL, so OAuth/OIDC callbacks, magic links, and verification and reset links all stay on the consumer origin and its cookies stay first-party. Register that origin's callback URL (`https://app.example.com/api/auth/callback/<provider>`) with each OAuth provider. Requests on any other host use `BETTER_AUTH_URL`. For passkeys across origins, set `PASSKEY_RP_ID` to a registrable parent domain shared by both.
 
 ### 2. WebSockets & Durable Objects (30-Second Signed Tickets)
 
@@ -327,7 +327,10 @@ const valid = await verifyWebhookSignature({
 | `EMAIL_FROM` + (`EMAIL`, `RESEND_API_KEY`, or `EMAIL_WEBHOOK_URL`) | Optional | Dev Inbox in dev | Auto-picks Cloudflare Email Service → Resend HTTP → Signed Email Webhook → triple-gated Dev Inbox |
 | `EMAIL_REPLY_TO` / `EMAIL_SECURITY_ALERTS` | Optional | Unset / `false` | Optional Reply-To header and opt-in welcome / password-change / role / ban alert emails |
 | `AUTO_MIGRATE` / `TRUSTED_PROXY_IP_HEADER` | Optional | `false` / `cf-connecting-ip` | For self-hosted `workerd` containers/K8s behind Caddy/Nginx — see [`docs/self-hosting-workerd.md`](docs/self-hosting-workerd.md) |
-| `WEBHOOK_URL` + `WEBHOOK_SECRET` | Optional | Disabled | Sends HMAC-SHA256 signed lifecycle webhooks via `ctx.waitUntil()` |
+| `WEBHOOK_URL` + `WEBHOOK_SECRET` | Optional | Disabled | Retries network, 408, 429 and 5xx failures up to 3 times (same `X-Edge-Auth-Delivery-Id`, `X-Edge-Auth-Attempt` header). Sends HMAC-SHA256 signed lifecycle webhooks via `ctx.waitUntil()` |
+| `PROXY_ORIGINS` | Optional | Unset | Exact consumer origins that mount `proxyAuth()`; redirects and email links stay on them |
+| `D1_RATE_LIMIT` | Optional | `sensitive` | `sensitive`: Better Auth's D1 limiter counts only credential and email-sending routes (no D1 write per `get-session`). `all`: every auth request |
+| `EMAIL_TEMPLATES` | Optional | Built-in copy | JSON keyed by email kind (`verify-email`, `reset-password`, `magic-link`, `otp`, `change-email`, `delete-account`, `welcome`, `security-alert`, `org-invite`) with `subject` / `heading` / `body` / `ctaLabel`. Placeholders: `{brand}` `{name}` `{email}` `{otp}` `{newEmail}` |
 | `AUDIT_LOG_RETENTION_DAYS` | Optional | `90` | Daily cron trigger prunes expired sessions, verifications, rate limits, and old audit logs |
 
 ---
@@ -385,6 +388,6 @@ Read [`THREAT-MODEL.md`](./THREAT-MODEL.md) and [`SECURITY.md`](./SECURITY.md) f
 
 ## Contributing & License
 
-Contributions, bug reports, and security audits are welcome! See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`AGENTS.md`](./AGENTS.md) for local setup and required verification checks (`pnpm build && pnpm build:workerd && pnpm typecheck && pnpm test && pnpm bundle:check`).
+Contributions, bug reports, and security audits are welcome! See [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`AGENTS.md`](./AGENTS.md) for local setup and required verification checks (`pnpm lint && pnpm build && pnpm build:workerd && pnpm typecheck && pnpm test && pnpm bundle:check && pnpm test:e2e`).
 
 Released under the [MIT License](./LICENSE).

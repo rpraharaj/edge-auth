@@ -276,21 +276,51 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
   });
 
   app.get("/users", async (c) => {
-    const query = c.req.query("q")?.trim() ?? "";
+    const query = (c.req.query("q")?.trim() ?? "").slice(0, 120);
+    const status = c.req.query("status")?.trim().toLowerCase() ?? "";
     const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 100);
+    const offset = Math.min(Math.max(Number(c.req.query("offset") ?? 0) || 0, 0), 100_000);
 
-    const stmt = query
-      ? c.env.DB.prepare(
-          `SELECT "id", "name", "email", "emailVerified", "role", "banned", "banReason", "isAnonymous", "createdAt", "updatedAt"
-           FROM "user" WHERE "email" LIKE ? OR "name" LIKE ? ORDER BY "createdAt" DESC LIMIT ?`,
-        ).bind(`%${query}%`, `%${query}%`, limit)
-      : c.env.DB.prepare(
-          `SELECT "id", "name", "email", "emailVerified", "role", "banned", "banReason", "isAnonymous", "createdAt", "updatedAt"
-           FROM "user" ORDER BY "createdAt" DESC LIMIT ?`,
-        ).bind(limit);
+    // Escape LIKE wildcards so a search for "a_b" or "50%" matches literally
+    const like = `%${query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    const where: string[] = [];
+    const binds: unknown[] = [];
+    if (query) {
+      where.push(`("email" LIKE ? ESCAPE '\\' OR "name" LIKE ? ESCAPE '\\')`);
+      binds.push(like, like);
+    }
+    if (status === "admin") where.push(`"role" = 'admin'`);
+    else if (status === "banned") where.push(`"banned" = 1`);
+    else if (status === "unverified") where.push(`"emailVerified" = 0`);
+    else if (status === "verified") where.push(`"emailVerified" = 1`);
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
-    const rows = (await stmt.all()).results ?? [];
-    return c.json({ users: rows });
+    const [page, counts] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `SELECT "id", "name", "email", "emailVerified", "role", "banned", "banReason", "isAnonymous", "createdAt", "updatedAt"
+         FROM "user" ${whereSql} ORDER BY "createdAt" DESC, "id" DESC LIMIT ? OFFSET ?`,
+      ).bind(...binds, limit + 1, offset),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS "total",
+                SUM(CASE WHEN "emailVerified" = 1 THEN 1 ELSE 0 END) AS "verified",
+                SUM(CASE WHEN "role" = 'admin' THEN 1 ELSE 0 END) AS "admins",
+                SUM(CASE WHEN "banned" = 1 THEN 1 ELSE 0 END) AS "banned"
+         FROM "user"`,
+      ),
+    ]);
+    const rows = (page?.results ?? []) as unknown[];
+    const stats = (counts?.results?.[0] ?? {}) as Record<string, number | null>;
+    const hasMore = rows.length > limit;
+    return c.json({
+      users: rows.slice(0, limit),
+      nextOffset: hasMore ? offset + limit : null,
+      stats: {
+        total: Number(stats.total ?? 0),
+        verified: Number(stats.verified ?? 0),
+        admins: Number(stats.admins ?? 0),
+        banned: Number(stats.banned ?? 0),
+      },
+    });
   });
 
   /**
@@ -307,7 +337,10 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     };
 
     const email = body.email?.trim().toLowerCase() ?? "";
-    const rawName = (body.name ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
+    const rawName = (body.name ?? "")
+      .replace(/[\r\n]+/g, " ")
+      .trim()
+      .slice(0, 120);
     const name = rawName || email.split("@")[0]?.slice(0, 120) || "User";
     const role = body.role === "admin" ? "admin" : "user";
 
@@ -326,7 +359,9 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
       );
     }
 
-    const existing = await c.env.DB.prepare(`SELECT "id" FROM "user" WHERE lower("email") = ? LIMIT 1`)
+    const existing = await c.env.DB.prepare(
+      `SELECT "id" FROM "user" WHERE lower("email") = ? LIMIT 1`,
+    )
       .bind(email)
       .first<{ id: string }>();
     if (existing) {
@@ -439,9 +474,7 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
   app.post("/users/:id/send-reset", async (c) => {
     const config = resolveConfig(c.env, c.req.raw);
     const targetUserId = c.req.param("id");
-    const target = await c.env.DB.prepare(
-      `SELECT "id", "email" FROM "user" WHERE "id" = ? LIMIT 1`,
-    )
+    const target = await c.env.DB.prepare(`SELECT "id", "email" FROM "user" WHERE "id" = ? LIMIT 1`)
       .bind(targetUserId)
       .first<{ id: string; email: string }>();
 
@@ -499,7 +532,10 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     const sender = createWorkerEmailSender(c.env, config, c.req.raw);
     if (sender.transport === "noop") {
       return c.json(
-        { error: "Configure Cloudflare Email Service or Resend before resending verification emails." },
+        {
+          error:
+            "Configure Cloudflare Email Service or Resend before resending verification emails.",
+        },
         400,
       );
     }
@@ -583,10 +619,9 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
     if (banned) {
       await c.env.DB.batch([
         c.env.DB.prepare(`DELETE FROM "session" WHERE "userId" = ?`).bind(targetUserId),
-        c.env.DB.prepare(`UPDATE "apikey" SET "enabled" = 0, "updatedAt" = ? WHERE "referenceId" = ?`).bind(
-          new Date().toISOString(),
-          targetUserId,
-        ),
+        c.env.DB.prepare(
+          `UPDATE "apikey" SET "enabled" = 0, "updatedAt" = ? WHERE "referenceId" = ?`,
+        ).bind(new Date().toISOString(), targetUserId),
       ]);
     }
 
@@ -691,16 +726,32 @@ export function createAdminRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: Ad
 
   app.get("/audit-logs", async (c) => {
     const limit = Math.min(Math.max(Number(c.req.query("limit") ?? 50) || 50, 1), 100);
+    const offset = Math.min(Math.max(Number(c.req.query("offset") ?? 0) || 0, 0), 100_000);
+    const event = c.req.query("event")?.trim() ?? "";
+    const userId = c.req.query("userId")?.trim() ?? "";
+    const where: string[] = [];
+    const binds: unknown[] = [];
+    if (event && /^[a-z0-9._-]{1,64}$/i.test(event)) {
+      // "user" matches every user.* event; "user.created" matches exactly
+      where.push(event.includes(".") ? `"event" = ?` : `"event" LIKE ?`);
+      binds.push(event.includes(".") ? event : `${event}.%`);
+    }
+    if (userId && userId.length <= 64) {
+      where.push(`"userId" = ?`);
+      binds.push(userId);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const rows =
       (
         await c.env.DB.prepare(
           `SELECT "id", "event", "userId", "actorType", "country", "colo", "metadata", "createdAt"
-           FROM "audit_log" ORDER BY "createdAt" DESC LIMIT ?`,
+           FROM "audit_log" ${whereSql} ORDER BY "createdAt" DESC, "id" DESC LIMIT ? OFFSET ?`,
         )
-          .bind(limit)
+          .bind(...binds, limit + 1, offset)
           .all()
       ).results ?? [];
-    return c.json({ logs: rows });
+    const hasMore = rows.length > limit;
+    return c.json({ logs: rows.slice(0, limit), nextOffset: hasMore ? offset + limit : null });
   });
 
   return app;

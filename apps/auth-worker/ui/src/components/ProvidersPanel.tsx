@@ -89,30 +89,30 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
       <div>
         <h2 className="mb-3 text-sm font-semibold">Sign-in methods</h2>
         <div className="ea-card overflow-hidden">
-        <ul className="-mb-px grid sm:grid-cols-2">
-          {catalog.methods.map((method, idx) => (
-            <li
-              key={method.id}
-              className={`flex flex-col gap-2 border-b p-4 sm:p-5 ${idx % 2 === 0 ? "sm:border-r" : ""}`}
-              style={{ borderColor: "var(--border-subtle)" }}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-medium">{method.name}</h3>
-                <span className={`ea-badge ${method.enabled ? "ea-badge-success" : ""}`}>
-                  {method.enabled ? "On" : "Off"}
-                </span>
-              </div>
-              <p className="ea-hint">{method.note}</p>
-              <div className="mt-auto flex flex-wrap gap-1 pt-1">
-                {method.envVars.map((envVar) => (
-                  <code key={envVar} className="ea-chip">
-                    {envVar}
-                  </code>
-                ))}
-              </div>
-            </li>
-          ))}
-        </ul>
+          <ul className="-mb-px grid sm:grid-cols-2">
+            {catalog.methods.map((method, idx) => (
+              <li
+                key={method.id}
+                className={`flex flex-col gap-2 border-b p-4 sm:p-5 ${idx % 2 === 0 ? "sm:border-r" : ""}`}
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium">{method.name}</h3>
+                  <span className={`ea-badge ${method.enabled ? "ea-badge-success" : ""}`}>
+                    {method.enabled ? "On" : "Off"}
+                  </span>
+                </div>
+                <p className="ea-hint">{method.note}</p>
+                <div className="mt-auto flex flex-wrap gap-1 pt-1">
+                  {method.envVars.map((envVar) => (
+                    <code key={envVar} className="ea-chip">
+                      {envVar}
+                    </code>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
 
@@ -122,8 +122,8 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
           <div>
             <h2 className="text-sm font-semibold">Social and enterprise providers</h2>
             <p className="ea-hint mt-0.5">
-              Set two secrets or run <code className="font-mono">pnpm setup:provider</code>. The button
-              appears on the sign-in page automatically.
+              Set two secrets or run <code className="font-mono">pnpm setup:provider</code>. The
+              button appears on the sign-in page automatically.
             </p>
           </div>
           <span className="ea-badge tabular-nums">
@@ -146,7 +146,11 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
               className="ea-input min-h-10 pl-9 text-sm"
             />
           </div>
-          <div className="ea-segmented max-w-full overflow-x-auto" role="group" aria-label="Provider category">
+          <div
+            className="ea-segmented max-w-full overflow-x-auto"
+            role="group"
+            aria-label="Provider category"
+          >
             {(
               [
                 ["all", "All"],
@@ -170,7 +174,10 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
         </div>
 
         {filtered.length === 0 ? (
-          <div className="ea-card px-6 py-10 text-center text-sm" style={{ color: "var(--text-secondary)" }}>
+          <div
+            className="ea-card px-6 py-10 text-center text-sm"
+            style={{ color: "var(--text-secondary)" }}
+          >
             No providers match.
           </div>
         ) : (
@@ -194,13 +201,19 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
                   <div className="flex items-center gap-3 px-4 py-3 sm:px-5">
                     <span
                       className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-                      style={{ background: "var(--bg-muted)", boxShadow: "inset 0 0 0 1px var(--border-subtle)" }}
+                      style={{
+                        background: "var(--bg-muted)",
+                        boxShadow: "inset 0 0 0 1px var(--border-subtle)",
+                      }}
                     >
                       <SocialProviderIcon provider={provider.id} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-medium">{provider.name}</div>
-                      <div className="truncate font-mono text-[11px]" style={{ color: "var(--text-tertiary)" }}>
+                      <div
+                        className="truncate font-mono text-[11px]"
+                        style={{ color: "var(--text-tertiary)" }}
+                      >
                         {provider.id}
                       </div>
                     </div>
@@ -222,24 +235,33 @@ export function ProvidersPanel({ catalog, onToast }: ProvidersPanelProps) {
                   </div>
 
                   {expanded && (
-                    <div
-                      id={panelId}
-                      className="ea-rise space-y-3 px-4 pb-4 sm:px-5 sm:pl-[68px]"
-                    >
+                    <div id={panelId} className="ea-rise space-y-3 px-4 pb-4 sm:px-5 sm:pl-[68px]">
                       <p className="ea-hint">{provider.setupNote}</p>
 
                       <div
                         className="flex items-center gap-2 rounded-[10px] py-1.5 pr-1.5 pl-3"
-                        style={{ background: "var(--bg-muted)", boxShadow: "inset 0 0 0 1px var(--border-subtle)" }}
+                        style={{
+                          background: "var(--bg-muted)",
+                          boxShadow: "inset 0 0 0 1px var(--border-subtle)",
+                        }}
                       >
-                        <span className="shrink-0 text-xs" style={{ color: "var(--text-tertiary)" }}>
+                        <span
+                          className="shrink-0 text-xs"
+                          style={{ color: "var(--text-tertiary)" }}
+                        >
                           Callback
                         </span>
-                        <code className="min-w-0 flex-1 truncate font-mono text-xs">{provider.callbackUrl}</code>
+                        <code className="min-w-0 flex-1 truncate font-mono text-xs">
+                          {provider.callbackUrl}
+                        </code>
                         <button
                           type="button"
                           onClick={() =>
-                            void copyText(cbKey, provider.callbackUrl, `${provider.name} callback URL`)
+                            void copyText(
+                              cbKey,
+                              provider.callbackUrl,
+                              `${provider.name} callback URL`,
+                            )
                           }
                           className="ea-btn-secondary min-h-7 shrink-0 px-2.5 text-xs"
                         >

@@ -17,10 +17,12 @@ pnpm dev
 ## Required Checks Before Opening a Pull Request
 
 ```bash
+pnpm lint          # Biome lint + format check (pnpm lint:fix to apply)
 pnpm build
 pnpm typecheck
 pnpm test
 pnpm bundle:check
+pnpm test:e2e      # Playwright against a local Worker (PW_CHANNEL=chrome to reuse local Chrome)
 ```
 
 ## Security Guidelines

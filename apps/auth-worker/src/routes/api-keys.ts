@@ -111,7 +111,9 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
       .first<{ cnt: number }>();
     if ((countRow?.cnt ?? 0) >= MAX_API_KEYS_PER_USER) {
       return c.json(
-        { error: `Maximum of ${MAX_API_KEYS_PER_USER} API keys per account reached. Revoke an unused key first.` },
+        {
+          error: `Maximum of ${MAX_API_KEYS_PER_USER} API keys per account reached. Revoke an unused key first.`,
+        },
         400,
       );
     }

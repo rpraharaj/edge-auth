@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { admin, anonymous, bearer, emailOTP, jwt, magicLink } from "better-auth/plugins";
+import { admin, anonymous, bearer, emailOTP, jwt, magicLink, twoFactor } from "better-auth/plugins";
 import { apiKey } from "@better-auth/api-key";
 import { passkey } from "@better-auth/passkey";
 
@@ -20,6 +20,7 @@ export const auth = betterAuth({
     admin(),
     anonymous(),
     bearer(),
+    twoFactor(),
     magicLink({ sendMagicLink: async () => {} }),
     emailOTP({ sendVerificationOTP: async () => {} }),
     jwt({ jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" } } }),

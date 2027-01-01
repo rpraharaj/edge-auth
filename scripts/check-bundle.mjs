@@ -9,11 +9,9 @@ const outDir = join(process.cwd(), ".wrangler", "bundle-check");
 
 rmSync(outDir, { recursive: true, force: true });
 
-execFileSync(
-  "pnpm",
-  ["exec", "wrangler", "deploy", "--dry-run", "--outdir", outDir],
-  { stdio: "inherit" },
-);
+execFileSync("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", outDir], {
+  stdio: "inherit",
+});
 
 let rawBytes = 0;
 let gzipBytes = 0;

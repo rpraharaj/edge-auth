@@ -44,7 +44,10 @@ export function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
     return false;
   }
   const subtle = crypto.subtle as SubtleCrypto & {
-    timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
+    timingSafeEqual?: (
+      a: ArrayBufferView | ArrayBuffer,
+      b: ArrayBufferView | ArrayBuffer,
+    ) => boolean;
   };
   if (typeof subtle.timingSafeEqual === "function") {
     return subtle.timingSafeEqual(a, b);
@@ -135,9 +138,7 @@ async function derivePbkdf2(
  */
 const MAX_PASSWORD_LENGTH = 1024;
 
-export function createPbkdf2PasswordHasher(
-  options: PasswordHasherOptions = {},
-): PasswordHasher {
+export function createPbkdf2PasswordHasher(options: PasswordHasherOptions = {}): PasswordHasher {
   const iterations = options.iterations ?? DEFAULT_PBKDF2_ITERATIONS;
   if (
     !Number.isInteger(iterations) ||
@@ -152,7 +153,9 @@ export function createPbkdf2PasswordHasher(
   return {
     async hash(password: string): Promise<string> {
       if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
-        throw new RangeError(`Password length must be between 1 and ${MAX_PASSWORD_LENGTH} characters.`);
+        throw new RangeError(
+          `Password length must be between 1 and ${MAX_PASSWORD_LENGTH} characters.`,
+        );
       }
       const saltBuffer = new ArrayBuffer(SALT_BYTES);
       const salt = new Uint8Array(saltBuffer);
@@ -188,7 +191,12 @@ export function createPbkdf2PasswordHasher(
 
       const salt = hexToBytes(saltHex ?? "");
       const expected = hexToBytes(expectedHex ?? "");
-      if (!salt || !expected || salt.byteLength < 8 || expected.byteLength !== DERIVED_KEY_BITS / 8) {
+      if (
+        !salt ||
+        !expected ||
+        salt.byteLength < 8 ||
+        expected.byteLength !== DERIVED_KEY_BITS / 8
+      ) {
         return false;
       }
 

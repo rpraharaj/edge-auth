@@ -16,7 +16,10 @@ async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
   const viewA = new Uint8Array(hashA);
   const viewB = new Uint8Array(hashB);
   const subtle = crypto.subtle as SubtleCrypto & {
-    timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
+    timingSafeEqual?: (
+      a: ArrayBufferView | ArrayBuffer,
+      b: ArrayBufferView | ArrayBuffer,
+    ) => boolean;
   };
   if (typeof subtle.timingSafeEqual === "function") {
     return subtle.timingSafeEqual(viewA, viewB);
