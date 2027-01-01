@@ -1,0 +1,52 @@
+name: Release packages
+
+# Publishes @edge-auth/cloudflare and @edge-auth/client to npm with provenance when a
+# GitHub Release is published. Needs npm trusted publishing (OIDC) configured for this
+# repository and workflow on npmjs.com, or an NPM_TOKEN repository secret as a fallback.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify before publishing
+        run: |
+          pnpm lint
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Publish packages (skips versions already on npm)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"
+        run: |
+          for pkg in packages/cloudflare packages/client; do
+            name=$(node -p "require('./$pkg/package.json').name")
+            version=$(node -p "require('./$pkg/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version already published, skipping"
+            else
+              pnpm --filter "$name" publish --access public --no-git-checks
+            fi
+          done

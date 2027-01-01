@@ -66,11 +66,7 @@ export interface DevEmailRecord {
 }
 
 export type EmailTransportName =
-  | "cloudflare-email-service"
-  | "resend"
-  | "webhook"
-  | "dev-inbox"
-  | "noop";
+  "cloudflare-email-service" | "resend" | "webhook" | "dev-inbox" | "noop";
 
 export interface EmailSendOutcome {
   transport: EmailTransportName;
@@ -144,10 +140,11 @@ const CLOUDFLARE_EMAIL_REMEDIATION: Record<string, string> = {
   E_RECIPIENT_SUPPRESSED:
     "Recipient or sender is on the Cloudflare Email Service suppression list (previous hard bounce or complaint).",
   E_RATE_LIMIT_EXCEEDED: "Cloudflare Email Service per-second rate limit exceeded; retry shortly.",
-  E_DAILY_LIMIT_EXCEEDED:
-    "Cloudflare Email Service daily sending quota reached for this account.",
-  E_ACCOUNT_SUSPENDED: "Cloudflare Email Sending is paused on this account; check Cloudflare Dashboard.",
-  E_VALIDATION_ERROR: "Check EMAIL_FROM and recipient address syntax (must be valid email addresses).",
+  E_DAILY_LIMIT_EXCEEDED: "Cloudflare Email Service daily sending quota reached for this account.",
+  E_ACCOUNT_SUSPENDED:
+    "Cloudflare Email Sending is paused on this account; check Cloudflare Dashboard.",
+  E_VALIDATION_ERROR:
+    "Check EMAIL_FROM and recipient address syntax (must be valid email addresses).",
 };
 
 function sanitizeHeaderValue(value: string): string {
@@ -160,9 +157,7 @@ function sanitizeHeaderValue(value: string): string {
  * or returns a plain email string when no display name is present.
  * Strips CR/LF to prevent email header injection.
  */
-export function parseCloudflareEmailAddress(
-  raw: string,
-): string | CloudflareEmailAddress {
+export function parseCloudflareEmailAddress(raw: string): string | CloudflareEmailAddress {
   const trimmed = sanitizeHeaderValue(raw);
   const match = trimmed.match(/^"?([^"<>]+?)"?\s*<\s*([^<>\s]+@[^<>\s]+)\s*>$/);
   if (match) {
@@ -247,9 +242,7 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
     return {
       transport: "cloudflare-email-service",
       async send(payload) {
-        const replyToRaw = payload.replyTo
-          ? sanitizeHeaderValue(payload.replyTo)
-          : defaultReplyTo;
+        const replyToRaw = payload.replyTo ? sanitizeHeaderValue(payload.replyTo) : defaultReplyTo;
         try {
           const result = (await binding.send({
             to: sanitizeHeaderValue(payload.to),
@@ -297,9 +290,7 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
     return {
       transport: "resend",
       async send(payload) {
-        const replyToRaw = payload.replyTo
-          ? sanitizeHeaderValue(payload.replyTo)
-          : defaultReplyTo;
+        const replyToRaw = payload.replyTo ? sanitizeHeaderValue(payload.replyTo) : defaultReplyTo;
         const res = await fetchImpl("https://api.resend.com/emails", {
           method: "POST",
           redirect: "error",
@@ -375,9 +366,7 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
           });
         }
 
-        const replyToRaw = payload.replyTo
-          ? sanitizeHeaderValue(payload.replyTo)
-          : defaultReplyTo;
+        const replyToRaw = payload.replyTo ? sanitizeHeaderValue(payload.replyTo) : defaultReplyTo;
         const deliveryId = crypto.randomUUID();
         const tsSeconds = Math.floor(Date.now() / 1000).toString();
         const body = JSON.stringify({
@@ -418,7 +407,8 @@ export function createEmailSender(options: CreateEmailSenderOptions): EmailSende
           const code = `EMAIL_WEBHOOK_${res.status}`;
           const message =
             respBody.message || `Email webhook delivery failed with status ${res.status}`;
-          const remediation = "Verify EMAIL_WEBHOOK_URL, EMAIL_WEBHOOK_SECRET, and relay availability.";
+          const remediation =
+            "Verify EMAIL_WEBHOOK_URL, EMAIL_WEBHOOK_SECRET, and relay availability.";
           await options.onDeliveryFailure?.({
             transport: "webhook",
             code,

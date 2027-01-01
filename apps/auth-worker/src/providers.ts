@@ -87,7 +87,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "GOOGLE",
     category: "popular",
     consoleUrl: "https://console.cloud.google.com/apis/credentials",
-    setupNote: "Create an OAuth 2.0 Web Application client and add the Callback URL as an Authorized redirect URI.",
+    setupNote:
+      "Create an OAuth 2.0 Web Application client and add the Callback URL as an Authorized redirect URI.",
   },
   {
     id: "github",
@@ -95,7 +96,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "GITHUB",
     category: "popular",
     consoleUrl: "https://github.com/settings/developers",
-    setupNote: "Register a new OAuth App (or GitHub App) and paste the Callback URL as the Authorization callback URL.",
+    setupNote:
+      "Register a new OAuth App (or GitHub App) and paste the Callback URL as the Authorization callback URL.",
   },
   {
     id: "apple",
@@ -103,15 +105,18 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "APPLE",
     category: "popular",
     consoleUrl: "https://developer.apple.com/account/resources/identifiers/list/serviceId",
-    setupNote: "Use your Apple Services ID as APPLE_CLIENT_ID and your signed client secret JWT as APPLE_CLIENT_SECRET.",
+    setupNote:
+      "Use your Apple Services ID as APPLE_CLIENT_ID and your signed client secret JWT as APPLE_CLIENT_SECRET.",
   },
   {
     id: "microsoft",
     name: "Microsoft",
     envPrefix: "MICROSOFT",
     category: "enterprise",
-    consoleUrl: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
-    setupNote: "Register an Entra ID Web app. Optional: set MICROSOFT_TENANT_ID (defaults to 'common').",
+    consoleUrl:
+      "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+    setupNote:
+      "Register an Entra ID Web app. Optional: set MICROSOFT_TENANT_ID (defaults to 'common').",
     optionalEnvVars: ["MICROSOFT_TENANT_ID"],
   },
   {
@@ -120,7 +125,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "DISCORD",
     category: "popular",
     consoleUrl: "https://discord.com/developers/applications",
-    setupNote: "Open OAuth2 -> General in your Discord application and add the Callback URL under Redirects.",
+    setupNote:
+      "Open OAuth2 -> General in your Discord application and add the Callback URL under Redirects.",
   },
   {
     id: "linkedin",
@@ -128,7 +134,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "LINKEDIN",
     category: "popular",
     consoleUrl: "https://www.linkedin.com/developers/apps",
-    setupNote: "Enable 'Sign In with LinkedIn using OpenID Connect' under Products and add the Callback URL.",
+    setupNote:
+      "Enable 'Sign In with LinkedIn using OpenID Connect' under Products and add the Callback URL.",
   },
   {
     id: "twitter",
@@ -136,7 +143,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "TWITTER",
     category: "social",
     consoleUrl: "https://developer.x.com/en/portal/dashboard",
-    setupNote: "Enable OAuth 2.0 User Authentication Settings (Web App) and register the Callback URL.",
+    setupNote:
+      "Enable OAuth 2.0 User Authentication Settings (Web App) and register the Callback URL.",
   },
   {
     id: "slack",
@@ -152,7 +160,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "GITLAB",
     category: "developer",
     consoleUrl: "https://gitlab.com/-/user_settings/applications",
-    setupNote: "Create an application with read_user scope and paste the Callback URL as Redirect URI.",
+    setupNote:
+      "Create an application with read_user scope and paste the Callback URL as Redirect URI.",
   },
   {
     id: "linear",
@@ -168,7 +177,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "NOTION",
     category: "developer",
     consoleUrl: "https://www.notion.so/profile/integrations",
-    setupNote: "Create a Public integration in Notion and register the Callback URL as Redirect URI.",
+    setupNote:
+      "Create a Public integration in Notion and register the Callback URL as Redirect URI.",
   },
   {
     id: "figma",
@@ -184,7 +194,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "FACEBOOK",
     category: "social",
     consoleUrl: "https://developers.facebook.com/apps/",
-    setupNote: "Add Facebook Login product and paste the Callback URL under Valid OAuth Redirect URIs.",
+    setupNote:
+      "Add Facebook Login product and paste the Callback URL under Valid OAuth Redirect URIs.",
   },
   {
     id: "spotify",
@@ -192,7 +203,8 @@ export const BUILTIN_OAUTH_PROVIDERS: readonly BuiltinProviderDefinition[] = [
     envPrefix: "SPOTIFY",
     category: "social",
     consoleUrl: "https://developer.spotify.com/dashboard",
-    setupNote: "Create an app in Spotify Developer Dashboard and add the Callback URL under Redirect URIs.",
+    setupNote:
+      "Create an app in Spotify Developer Dashboard and add the Callback URL under Redirect URIs.",
   },
   {
     id: "twitch",
@@ -222,7 +234,8 @@ export function resolveBuiltinSocialProviders(
   env: EdgeAuthEnv,
 ): Record<string, { clientId: string; clientSecret: string; tenantId?: string }> {
   const envMap = env as unknown as Record<string, string | undefined>;
-  const resolved: Record<string, { clientId: string; clientSecret: string; tenantId?: string }> = {};
+  const resolved: Record<string, { clientId: string; clientSecret: string; tenantId?: string }> =
+    {};
 
   for (const def of BUILTIN_OAUTH_PROVIDERS) {
     const clientId = envMap[`${def.envPrefix}_CLIENT_ID`]?.trim();
@@ -294,8 +307,7 @@ export function parseCustomOAuthProviders(
     const authorizationUrl =
       typeof item.authorizationUrl === "string" ? item.authorizationUrl.trim() : undefined;
     const tokenUrl = typeof item.tokenUrl === "string" ? item.tokenUrl.trim() : undefined;
-    const userInfoUrl =
-      typeof item.userInfoUrl === "string" ? item.userInfoUrl.trim() : undefined;
+    const userInfoUrl = typeof item.userInfoUrl === "string" ? item.userInfoUrl.trim() : undefined;
 
     const urlsToCheck = [discoveryUrl, authorizationUrl, tokenUrl, userInfoUrl].filter(
       (u): u is string => Boolean(u),
@@ -308,7 +320,10 @@ export function parseCustomOAuthProviders(
 
     const rawName =
       typeof item.name === "string"
-        ? item.name.replace(/[\r\n]+/g, " ").trim().slice(0, 48)
+        ? item.name
+            .replace(/[\r\n]+/g, " ")
+            .trim()
+            .slice(0, 48)
         : "";
     const scopes = Array.isArray(item.scopes)
       ? item.scopes
@@ -365,7 +380,7 @@ export function discoverSsoProviderByEmail(
   const atIdx = trimmed.lastIndexOf("@");
   if (atIdx <= 0 || atIdx === trimmed.length - 1) return null;
   const domain = trimmed.slice(atIdx + 1);
-  if (!domain || !domain.includes(".")) return null;
+  if (!domain?.includes(".")) return null;
 
   for (const provider of customProviders) {
     if (provider.domains?.includes(domain)) {

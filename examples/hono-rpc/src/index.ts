@@ -32,12 +32,8 @@ app.get("/api/me", (c) => {
 });
 
 // Example: Agent-scoped endpoint requiring `docs:read`
-app.get(
-  "/api/agent/docs",
-  edgeAuthMiddleware({ requiredScopes: ["docs:read"] }),
-  (c) => {
-    return c.json({ ok: true, actor: c.get("auth") });
-  },
-);
+app.get("/api/agent/docs", edgeAuthMiddleware({ requiredScopes: ["docs:read"] }), (c) => {
+  return c.json({ ok: true, actor: c.get("auth") });
+});
 
 export default app;

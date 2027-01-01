@@ -36,10 +36,7 @@ export async function forwardAuthRequest(
   const forwarded = new Request(request.url, {
     method: request.method,
     headers: new Headers(request.headers),
-    body:
-      request.method === "GET" || request.method === "HEAD"
-        ? undefined
-        : request.body,
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
     redirect: "manual",
   });
 

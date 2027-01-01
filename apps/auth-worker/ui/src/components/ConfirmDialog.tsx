@@ -58,13 +58,18 @@ export function ConfirmDialog({
         <h1 id={titleId} className="text-[17px] font-semibold tracking-tight">
           {title}
         </h1>
-        <p id={descId} className="mt-2 text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+        <p
+          id={descId}
+          className="mt-2 text-sm leading-relaxed"
+          style={{ color: "var(--text-secondary)" }}
+        >
           {description}
         </p>
 
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button
             type="button"
+            // biome-ignore lint/a11y/noAutofocus: focus the safe Cancel action when a destructive dialog opens
             autoFocus
             disabled={busy}
             onClick={onCancel}
@@ -76,11 +81,7 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             onClick={() => void onConfirm()}
-            className={
-              tone === "danger"
-                ? "ea-btn-danger px-4"
-                : "ea-btn-primary px-4"
-            }
+            className={tone === "danger" ? "ea-btn-danger px-4" : "ea-btn-primary px-4"}
           >
             {busy ? "Working..." : confirmLabel}
           </button>

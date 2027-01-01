@@ -77,7 +77,9 @@ export function createDevInboxRoutes(): Hono<{ Bindings: EdgeAuthEnv }> {
 
     const items = rows
       .map(
-        (r) => `<article style="background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:16px;margin-bottom:12px">
+        (
+          r,
+        ) => `<article style="background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:16px;margin-bottom:12px">
           <div style="display:flex;justify-content:space-between;font-size:12px;color:#6b7280;margin-bottom:6px">
             <span><strong>To:</strong> ${escapeHtml(r.to)} · <code>${escapeHtml(r.kind)}</code></span>
             <span>${escapeHtml(r.createdAt)}</span>

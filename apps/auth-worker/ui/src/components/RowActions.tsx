@@ -1,5 +1,13 @@
 import { MoreHorizontal } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 export interface RowActionItem {
@@ -99,43 +107,43 @@ export function RowActions({ label, items }: { label: string; items: RowActionIt
       </button>
       {open &&
         createPortal(
-        <div
-          ref={menuRef}
-          id={menuId}
-          role="menu"
-          aria-label={label}
-          className="ea-menu fixed z-40"
-          style={{
-            width: MENU_WIDTH,
-            top: pos?.top ?? -9999,
-            left: pos?.left ?? -9999,
-          }}
-        >
-          {items.map((item) => (
-            <div key={item.id}>
-              {item.separated && (
-                <div className="my-1 h-px" style={{ background: "var(--border-subtle)" }} />
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                disabled={item.disabled}
-                title={item.title}
-                data-tone={item.tone ?? "default"}
-                onClick={() => {
-                  close();
-                  item.onSelect();
-                }}
-                className="ea-menu-item"
-              >
-                <span className="flex h-4 w-4 shrink-0 items-center justify-center opacity-80">
-                  {item.icon}
-                </span>
-                {item.label}
-              </button>
-            </div>
-          ))}
-        </div>,
+          <div
+            ref={menuRef}
+            id={menuId}
+            role="menu"
+            aria-label={label}
+            className="ea-menu fixed z-40"
+            style={{
+              width: MENU_WIDTH,
+              top: pos?.top ?? -9999,
+              left: pos?.left ?? -9999,
+            }}
+          >
+            {items.map((item) => (
+              <div key={item.id}>
+                {item.separated && (
+                  <div className="my-1 h-px" style={{ background: "var(--border-subtle)" }} />
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={item.disabled}
+                  title={item.title}
+                  data-tone={item.tone ?? "default"}
+                  onClick={() => {
+                    close();
+                    item.onSelect();
+                  }}
+                  className="ea-menu-item"
+                >
+                  <span className="flex h-4 w-4 shrink-0 items-center justify-center opacity-80">
+                    {item.icon}
+                  </span>
+                  {item.label}
+                </button>
+              </div>
+            ))}
+          </div>,
           document.body,
         )}
     </>

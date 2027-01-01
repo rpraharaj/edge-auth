@@ -36,6 +36,93 @@ export function isDevBuild(): boolean {
   return typeof __EDGE_AUTH_DEV_BUILD__ !== "undefined" && __EDGE_AUTH_DEV_BUILD__ === true;
 }
 
+export const EMAIL_TEMPLATE_KINDS = [
+  "verify-email",
+  "reset-password",
+  "magic-link",
+  "otp",
+  "change-email",
+  "delete-account",
+  "welcome",
+  "security-alert",
+  "org-invite",
+] as const;
+
+export type EmailTemplateKind = (typeof EMAIL_TEMPLATE_KINDS)[number];
+
+export interface EmailTemplateOverride {
+  subject?: string;
+  heading?: string;
+  body?: string;
+  ctaLabel?: string;
+}
+
+const EMAIL_TEMPLATE_FIELD_LIMITS: Record<keyof EmailTemplateOverride, number> = {
+  subject: 160,
+  heading: 120,
+  body: 1200,
+  ctaLabel: 40,
+};
+
+/**
+ * Parses `EMAIL_TEMPLATES` (JSON object keyed by email kind). Unknown kinds and fields are dropped,
+ * values are length-capped and newlines are stripped from single-line fields (header-injection safe).
+ */
+export function parseEmailTemplates(
+  raw: string | undefined,
+): Partial<Record<EmailTemplateKind, EmailTemplateOverride>> {
+  if (!raw?.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const out: Partial<Record<EmailTemplateKind, EmailTemplateOverride>> = {};
+  for (const kind of EMAIL_TEMPLATE_KINDS) {
+    const entry = (parsed as Record<string, unknown>)[kind];
+    if (!entry || typeof entry !== "object") continue;
+    const override: EmailTemplateOverride = {};
+    for (const field of Object.keys(EMAIL_TEMPLATE_FIELD_LIMITS) as Array<
+      keyof EmailTemplateOverride
+    >) {
+      const value = (entry as Record<string, unknown>)[field];
+      if (typeof value !== "string" || !value.trim()) continue;
+      const cleaned = field === "body" ? value : value.replace(/[\r\n]+/g, " ");
+      override[field] = cleaned.trim().slice(0, EMAIL_TEMPLATE_FIELD_LIMITS[field]);
+    }
+    if (Object.keys(override).length > 0) out[kind] = override;
+  }
+  return out;
+}
+
+/**
+ * Merges an owner template over the default copy and fills `{brand}`, `{name}`, `{email}`,
+ * `{otp}`, `{newEmail}` placeholders. Values are plain text; `renderAuthEmail` escapes HTML.
+ */
+export function applyEmailTemplate(
+  override: EmailTemplateOverride | undefined,
+  defaults: { subject: string; heading: string; body: string; ctaLabel?: string },
+  vars: Record<string, string | null | undefined>,
+): { subject: string; heading: string; body: string; ctaLabel?: string } {
+  if (!override) return defaults;
+  const fill = (template: string) =>
+    template.replace(/\{(brand|name|email|otp|newEmail)\}/g, (_m, key: string) => {
+      const value = vars[key];
+      if (key === "name") return value?.trim() || "there";
+      return (value ?? "").replace(/[\r\n]+/g, " ");
+    });
+  return {
+    subject: fill(override.subject ?? defaults.subject),
+    heading: fill(override.heading ?? defaults.heading),
+    body: fill(override.body ?? defaults.body),
+    ...(defaults.ctaLabel !== undefined || override.ctaLabel
+      ? { ctaLabel: fill(override.ctaLabel ?? defaults.ctaLabel ?? "") }
+      : {}),
+  };
+}
+
 export interface RotatedSecretEntry {
   version: number;
   value: string;
@@ -57,6 +144,11 @@ export interface ResolvedEdgeAuthConfig {
   trustedProxyIpHeader?: TrustedProxyIpHeader;
   trustedProxyHops: number;
   trustedOriginPatterns: string[];
+  /** Exact consumer origins that mount `proxyAuth()`; Better Auth uses them as the per-request base URL. */
+  proxyOrigins: string[];
+  /** `sensitive` (default): D1 rate-limit rows only for credential endpoints. `all`: every auth request. */
+  d1RateLimitMode: "sensitive" | "all";
+  emailTemplates: Partial<Record<EmailTemplateKind, EmailTemplateOverride>>;
   cookieDomain?: string;
   cookieDomainIgnoredPsl: boolean;
   adminEmails: Set<string>;
@@ -222,12 +314,28 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     throw new Error("EDGE_AUTH_MISCONFIGURED: BETTER_AUTH_URL is not a valid URL.");
   }
 
+  // PROXY_ORIGINS: exact origins only (no wildcards, no paths). HTTPS required in production.
+  const proxyOrigins: string[] = [];
+  for (const entry of (env.PROXY_ORIGINS ?? "").split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed || trimmed.includes("*")) continue;
+    try {
+      const u = new URL(trimmed);
+      if (u.origin !== trimmed.replace(/\/+$/, "")) continue;
+      if (u.protocol !== "https:" && (isProduction || u.protocol !== "http:")) continue;
+      if (u.origin !== parsedBase.origin && !proxyOrigins.includes(u.origin)) {
+        proxyOrigins.push(u.origin);
+      }
+    } catch {
+      // Ignore malformed entries
+    }
+  }
+
   const rawCookieDomain = env.COOKIE_DOMAIN?.trim();
   const cookieDomainIgnoredPsl = Boolean(
     rawCookieDomain && isPublicSuffixCookieDomain(rawCookieDomain),
   );
-  const cookieDomain =
-    rawCookieDomain && !cookieDomainIgnoredPsl ? rawCookieDomain : undefined;
+  const cookieDomain = rawCookieDomain && !cookieDomainIgnoredPsl ? rawCookieDomain : undefined;
 
   const socialProviders = resolveBuiltinSocialProviders(env);
   const customOAuthProviders = parseCustomOAuthProviders(env.CUSTOM_OAUTH_PROVIDERS, {
@@ -260,10 +368,7 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
 
   // Auto-require email verification only when a real email transport is configured
   // (avoids day-1 lockout if user hasn't configured Resend/CF Email/Webhook yet).
-  const requireEmailVerification = parseBool(
-    env.REQUIRE_EMAIL_VERIFICATION,
-    hasRealEmailTransport,
-  );
+  const requireEmailVerification = parseBool(env.REQUIRE_EMAIL_VERIFICATION, hasRealEmailTransport);
 
   const turnstileSiteKey = env.TURNSTILE_SITE_KEY?.trim() || undefined;
   const turnstileSecret = env.TURNSTILE_SECRET?.trim() || undefined;
@@ -309,7 +414,10 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     autoMigrate: parseBool(env.AUTO_MIGRATE, false),
     trustedProxyIpHeader: parseTrustedProxyIpHeader(env.TRUSTED_PROXY_IP_HEADER),
     trustedProxyHops: parseBoundedInt(env.TRUSTED_PROXY_HOPS, 1, 1, 10),
-    trustedOriginPatterns: parseTrustedOrigins(env.TRUSTED_ORIGINS),
+    trustedOriginPatterns: [...parseTrustedOrigins(env.TRUSTED_ORIGINS), ...proxyOrigins],
+    proxyOrigins,
+    d1RateLimitMode: env.D1_RATE_LIMIT?.trim().toLowerCase() === "all" ? "all" : "sensitive",
+    emailTemplates: parseEmailTemplates(env.EMAIL_TEMPLATES),
     cookieDomain,
     cookieDomainIgnoredPsl,
     adminEmails: parseCsvSet(env.ADMIN_EMAILS),

@@ -8,11 +8,7 @@ import type {
   VerifiedIdentity,
   VerifiedSessionResult,
 } from "@edge-auth/client";
-import {
-  dispatchLifecycleEvent,
-  signHmacSha256,
-  verifyHmacSha256,
-} from "@edge-auth/cloudflare";
+import { dispatchLifecycleEvent, signHmacSha256, verifyHmacSha256 } from "@edge-auth/cloudflare";
 import { createAuth, recordAuditLog } from "./auth.js";
 import { isTripleGatedDevAllowed, parseRotatedSecrets, resolveConfig } from "./config.js";
 import { ensureAutoMigrated } from "./db/auto-migrate.js";
@@ -120,6 +116,7 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
       "passkey",
       "rateLimit",
       "audit_log",
+      "twoFactor",
       ...(orgsEnabled ? ["organization", "member", "invitation"] : []),
     ];
     const placeholders = required.map(() => "?").join(", ");
@@ -288,9 +285,7 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
 
     const { user, session } = result.response;
     const setCookieHeaders =
-      typeof result.headers?.getSetCookie === "function"
-        ? result.headers.getSetCookie()
-        : [];
+      typeof result.headers?.getSetCookie === "function" ? result.headers.getSetCookie() : [];
 
     const userRecord = user as typeof user & {
       role?: string | null;
@@ -381,9 +376,7 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
     if (!userId) return null;
 
     // Security invariant: banned or deleted users must never authenticate via API keys
-    const owner = await this.env.DB.prepare(
-      `SELECT "banned" FROM "user" WHERE "id" = ? LIMIT 1`,
-    )
+    const owner = await this.env.DB.prepare(`SELECT "banned" FROM "user" WHERE "id" = ? LIMIT 1`)
       .bind(userId)
       .first<{ banned: number | null }>();
     if (!owner || owner.banned) {

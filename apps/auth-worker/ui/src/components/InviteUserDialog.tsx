@@ -91,9 +91,7 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
     >
       <form onSubmit={(e) => void handleSubmit(e)} className="p-6">
         <div className="flex items-center gap-2.5">
-          <div
-            className="ea-mark h-9 w-9"
-          >
+          <div className="ea-mark h-9 w-9">
             <UserPlus className="h-4 w-4" />
           </div>
           <div>
@@ -153,10 +151,7 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
           </div>
 
           {error && (
-            <div
-              role="alert"
-              className="ea-alert ea-alert-error flex-col gap-1"
-            >
+            <div role="alert" className="ea-alert ea-alert-error flex-col gap-1">
               <div className="font-medium">{error.message}</div>
               {error.remediation && <div className="opacity-90">{error.remediation}</div>}
             </div>
@@ -164,12 +159,7 @@ export function InviteUserDialog({ open, onClose, onInvited, onToast }: InviteUs
         </div>
 
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onClose}
-            className="ea-btn-secondary px-4"
-          >
+          <button type="button" disabled={busy} onClick={onClose} className="ea-btn-secondary px-4">
             Cancel
           </button>
           <button type="submit" disabled={busy} className="ea-btn-primary px-4">

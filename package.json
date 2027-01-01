@@ -21,6 +21,9 @@
     "build": "pnpm --filter @edge-auth/cloudflare build && pnpm --filter @edge-auth/client build && pnpm --filter @edge-auth/worker build",
     "build:workerd": "node scripts/build-workerd.mjs",
     "typecheck": "pnpm -r typecheck",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test:e2e": "playwright test",
     "test": "pnpm --filter @edge-auth/cloudflare test && pnpm --filter @edge-auth/client test && pnpm --filter @edge-auth/worker test",
     "db:migrate:local": "wrangler d1 migrations apply edge-auth-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply edge-auth-db --remote",
@@ -30,8 +33,10 @@
     "deploy": "pnpm build && wrangler d1 migrations apply edge-auth-db --remote && wrangler deploy"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@cloudflare/vitest-plugin": "^1.13.2",
     "@cloudflare/workers-types": "^5.20261223.1",
+    "@playwright/test": "^1.66.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.177.0"

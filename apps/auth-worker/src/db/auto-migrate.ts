@@ -2,7 +2,8 @@ import type { EdgeAuthEnv } from "../env.js";
 
 /**
  * Idempotent SQLite / D1 DDL matching `migrations/0001_better_auth.sql`,
- * `migrations/0002_indexes_audit.sql`, and `migrations/0003_organizations.sql`.
+ * `migrations/0002_indexes_audit.sql`, `migrations/0003_organizations.sql`, and
+ * `migrations/0004_two_factor.sql`.
  *
  * Used strictly when `AUTO_MIGRATE="true"` (e.g. self-hosted `workerd` containers,
  * where `workerd` ignores `migrations_dir` and opens an empty D1 SQLite database on first boot).
@@ -22,7 +23,8 @@ export const AUTO_MIGRATE_STATEMENTS: readonly string[] = [
     "banned" INTEGER DEFAULT 0,
     "banReason" TEXT,
     "banExpires" TEXT,
-    "isAnonymous" INTEGER DEFAULT 0
+    "isAnonymous" INTEGER DEFAULT 0,
+    "twoFactorEnabled" INTEGER DEFAULT 0
   )`,
   `CREATE TABLE IF NOT EXISTS "session" (
     "id" TEXT PRIMARY KEY NOT NULL,
@@ -133,6 +135,15 @@ export const AUTO_MIGRATE_STATEMENTS: readonly string[] = [
     "otp" TEXT,
     "createdAt" TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS "twoFactor" (
+    "id" TEXT PRIMARY KEY NOT NULL,
+    "secret" TEXT NOT NULL,
+    "backupCodes" TEXT NOT NULL,
+    "userId" TEXT NOT NULL REFERENCES "user"("id") ON DELETE CASCADE,
+    "verified" INTEGER DEFAULT 1,
+    "failedVerificationCount" INTEGER DEFAULT 0,
+    "lockedUntil" TEXT
+  )`,
   `CREATE TABLE IF NOT EXISTS "organization" (
     "id" TEXT PRIMARY KEY NOT NULL,
     "name" TEXT NOT NULL,
@@ -179,6 +190,8 @@ export const AUTO_MIGRATE_STATEMENTS: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS "idx_member_org_user" ON "member"("organizationId", "userId")`,
   `CREATE INDEX IF NOT EXISTS "idx_invitation_org_id" ON "invitation"("organizationId")`,
   `CREATE INDEX IF NOT EXISTS "idx_invitation_email" ON "invitation"("email")`,
+  `CREATE INDEX IF NOT EXISTS "idx_two_factor_user_id" ON "twoFactor"("userId")`,
+  `CREATE INDEX IF NOT EXISTS "idx_two_factor_secret" ON "twoFactor"("secret")`,
 ];
 
 const migratedDatabases = new WeakMap<D1Database, Promise<void>>();
@@ -186,12 +199,15 @@ const migratedDatabases = new WeakMap<D1Database, Promise<void>>();
 async function runAutoMigration(db: D1Database): Promise<void> {
   await db.batch(AUTO_MIGRATE_STATEMENTS.map((sql) => db.prepare(sql)));
 
-  // Upgrade existing pre-0003 databases cleanly if `session.activeOrganizationId` is missing
-  const cols = await db.prepare(`PRAGMA table_info("session")`).all<{ name: string }>();
-  const hasActiveOrgCol = (cols.results ?? []).some((col) => col.name === "activeOrganizationId");
-  if (!hasActiveOrgCol) {
-    await db.prepare(`ALTER TABLE "session" ADD COLUMN "activeOrganizationId" TEXT`).run();
-  }
+  // Upgrade older databases in place when columns added by later migrations are missing
+  const addColumnIfMissing = async (table: string, column: string, ddl: string) => {
+    const cols = await db.prepare(`PRAGMA table_info("${table}")`).all<{ name: string }>();
+    if (!(cols.results ?? []).some((col) => col.name === column)) {
+      await db.prepare(`ALTER TABLE "${table}" ADD COLUMN ${ddl}`).run();
+    }
+  };
+  await addColumnIfMissing("session", "activeOrganizationId", `"activeOrganizationId" TEXT`); // 0003
+  await addColumnIfMissing("user", "twoFactorEnabled", `"twoFactorEnabled" INTEGER DEFAULT 0`); // 0004
 }
 
 /**

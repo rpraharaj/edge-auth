@@ -1,10 +1,7 @@
 import { signHmacSha256 } from "../crypto/index.js";
 
 export type LifecycleEventType =
-  | "user.created"
-  | "user.updated"
-  | "user.deleted"
-  | "session.revoked";
+  "user.created" | "user.updated" | "user.deleted" | "session.revoked";
 
 export interface LifecycleWebhookEvent<T = Record<string, unknown>> {
   id: string;
@@ -26,6 +23,10 @@ export interface DispatchWebhookOptions<T = Record<string, unknown>> {
   ctx?: Pick<ExecutionContext, "waitUntil">;
   isProduction?: boolean;
   timeoutMs?: number;
+  /** Total delivery attempts for transient failures (network, 408, 429, 5xx). Default 3, max 5. */
+  maxAttempts?: number;
+  /** First retry delay in ms; doubles each attempt. Default 500. */
+  retryBaseDelayMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -120,47 +121,62 @@ export function dispatchLifecycleEvent<T = Record<string, unknown>>(
         );
       } else {
         const body = JSON.stringify(envelope);
-        const tsSeconds = Math.floor(Date.now() / 1000).toString();
-        const sig = await signHmacSha256(options.webhookSecret, `${tsSeconds}.${body}`);
         const fetchImpl = options.fetchImpl ?? fetch;
+        const webhookUrl = options.webhookUrl;
+        const webhookSecret = options.webhookSecret;
+        const maxAttempts = Math.max(1, Math.min(options.maxAttempts ?? 3, 5));
+        const baseDelayMs = Math.max(0, options.retryBaseDelayMs ?? 500);
 
-        tasks.push(
-          fetchImpl(options.webhookUrl, {
-            method: "POST",
-            redirect: "error",
-            headers: {
-              "Content-Type": "application/json",
-              "X-Edge-Auth-Event": envelope.type,
-              "X-Edge-Auth-Delivery-Id": envelope.id,
-              "X-Edge-Auth-Timestamp": tsSeconds,
-              "X-Edge-Auth-Signature": `v1=${sig}`,
-            },
-            body,
-            signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
-          })
-            .then((res) => {
-              if (!res.ok) {
-                console.error(
-                  JSON.stringify({
-                    level: "error",
-                    event: "lifecycle.webhook_non_2xx",
-                    type: envelope.type,
-                    status: res.status,
-                  }),
-                );
-              }
-            })
-            .catch((err: unknown) => {
-              console.error(
-                JSON.stringify({
-                  level: "error",
-                  event: "lifecycle.webhook_failed",
-                  type: envelope.type,
-                  error: err instanceof Error ? err.message : "Webhook delivery failed",
-                }),
-              );
-            }),
-        );
+        const deliver = async (): Promise<void> => {
+          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            // Re-sign every attempt so the timestamp stays inside the receiver's replay window.
+            const tsSeconds = Math.floor(Date.now() / 1000).toString();
+            const sig = await signHmacSha256(webhookSecret, `${tsSeconds}.${body}`);
+            let retryable = true;
+            let status: number | undefined;
+            let errorMessage: string | undefined;
+            try {
+              const res = await fetchImpl(webhookUrl, {
+                method: "POST",
+                redirect: "error",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Edge-Auth-Event": envelope.type,
+                  "X-Edge-Auth-Delivery-Id": envelope.id,
+                  "X-Edge-Auth-Attempt": String(attempt),
+                  "X-Edge-Auth-Timestamp": tsSeconds,
+                  "X-Edge-Auth-Signature": `v1=${sig}`,
+                },
+                body,
+                signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
+              });
+              if (res.ok) return;
+              status = res.status;
+              // Retry only transient failures: 408, 429 and 5xx. Other 4xx mean the receiver rejected it.
+              retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+            } catch (err: unknown) {
+              errorMessage = err instanceof Error ? err.message : "Webhook delivery failed";
+            }
+
+            const giveUp = !retryable || attempt === maxAttempts;
+            console.error(
+              JSON.stringify({
+                level: giveUp ? "error" : "warn",
+                event: giveUp ? "lifecycle.webhook_failed" : "lifecycle.webhook_retry",
+                type: envelope.type,
+                deliveryId: envelope.id,
+                attempt,
+                ...(status !== undefined ? { status } : {}),
+                ...(errorMessage ? { error: errorMessage } : {}),
+              }),
+            );
+            if (giveUp) return;
+            // Exponential backoff: 500ms, 1s, 2s ... (kept short to fit inside ctx.waitUntil)
+            await new Promise((resolve) => setTimeout(resolve, baseDelayMs * 2 ** (attempt - 1)));
+          }
+        };
+
+        tasks.push(deliver());
       }
     }
 

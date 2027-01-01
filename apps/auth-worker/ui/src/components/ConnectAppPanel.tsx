@@ -60,8 +60,7 @@ const { data } = await authClient.getSession();`,
     },
     "external-jwks": {
       title: "External Backend (Node / Python / Go, local JWKS)",
-      subtitle:
-        "Verify EdDSA (Ed25519) JWTs locally in <1ms with zero network call per request.",
+      subtitle: "Verify EdDSA (Ed25519) JWTs locally in <1ms with zero network call per request.",
       lang: "src/verify.ts",
       code: `import { createJwksVerifier } from "@edge-auth/client/jwks";
 
@@ -75,8 +74,7 @@ if (!payload) throw new Error("Unauthorized");`,
     },
     "agent-llms": {
       title: "Coding Agent Prompt (Zero-Friction Integration)",
-      subtitle:
-        "Paste this single instruction into Antigravity, Claude Code, Cursor, or Codex.",
+      subtitle: "Paste this single instruction into Antigravity, Claude Code, Cursor, or Codex.",
       lang: "prompt",
       code: `Read ${origin}/llms.txt and integrate edge-auth into my Cloudflare Worker using @edge-auth/client with Service Binding RPC and proxyAuth() for /api/auth/*.`,
     },
@@ -93,7 +91,11 @@ if (!payload) throw new Error("Unauthorized");`,
 
   return (
     <div className="ea-rise space-y-4">
-      <div className="ea-segmented max-w-full overflow-x-auto" role="tablist" aria-label="Integration targets">
+      <div
+        className="ea-segmented max-w-full overflow-x-auto"
+        role="tablist"
+        aria-label="Integration targets"
+      >
         {(
           [
             ["worker-rpc", "Worker RPC"],

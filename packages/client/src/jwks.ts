@@ -50,7 +50,8 @@ const ALLOWED_ALGS = new Set(["EdDSA", "ES256", "RS256"]);
 const encoder = new TextEncoder();
 
 function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
-  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const padded =
+    input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
   const binary = atob(padded);
   const buffer = new ArrayBuffer(binary.length);
   const bytes = new Uint8Array(buffer);
@@ -108,12 +109,7 @@ async function verifySignature(
     return crypto.subtle.verify({ name: "Ed25519" }, key, signature, signingInput);
   }
   if (alg === "ES256") {
-    return crypto.subtle.verify(
-      { name: "ECDSA", hash: "SHA-256" },
-      key,
-      signature,
-      signingInput,
-    );
+    return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, signature, signingInput);
   }
   if (alg === "RS256") {
     return crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, key, signature, signingInput);

@@ -21,29 +21,106 @@ import { stdin as input, stdout as output } from "node:process";
 import { createInterface } from "node:readline/promises";
 
 const BUILTIN_PROVIDERS = [
-  { id: "google", name: "Google", prefix: "GOOGLE", consoleUrl: "https://console.cloud.google.com/apis/credentials" },
-  { id: "github", name: "GitHub", prefix: "GITHUB", consoleUrl: "https://github.com/settings/developers" },
-  { id: "apple", name: "Apple", prefix: "APPLE", consoleUrl: "https://developer.apple.com/account/resources/identifiers/list/serviceId" },
-  { id: "microsoft", name: "Microsoft", prefix: "MICROSOFT", consoleUrl: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", optionalVars: ["MICROSOFT_TENANT_ID"] },
-  { id: "discord", name: "Discord", prefix: "DISCORD", consoleUrl: "https://discord.com/developers/applications" },
-  { id: "linkedin", name: "LinkedIn", prefix: "LINKEDIN", consoleUrl: "https://www.linkedin.com/developers/apps" },
-  { id: "twitter", name: "X (Twitter)", prefix: "TWITTER", consoleUrl: "https://developer.x.com/en/portal/dashboard" },
+  {
+    id: "google",
+    name: "Google",
+    prefix: "GOOGLE",
+    consoleUrl: "https://console.cloud.google.com/apis/credentials",
+  },
+  {
+    id: "github",
+    name: "GitHub",
+    prefix: "GITHUB",
+    consoleUrl: "https://github.com/settings/developers",
+  },
+  {
+    id: "apple",
+    name: "Apple",
+    prefix: "APPLE",
+    consoleUrl: "https://developer.apple.com/account/resources/identifiers/list/serviceId",
+  },
+  {
+    id: "microsoft",
+    name: "Microsoft",
+    prefix: "MICROSOFT",
+    consoleUrl:
+      "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
+    optionalVars: ["MICROSOFT_TENANT_ID"],
+  },
+  {
+    id: "discord",
+    name: "Discord",
+    prefix: "DISCORD",
+    consoleUrl: "https://discord.com/developers/applications",
+  },
+  {
+    id: "linkedin",
+    name: "LinkedIn",
+    prefix: "LINKEDIN",
+    consoleUrl: "https://www.linkedin.com/developers/apps",
+  },
+  {
+    id: "twitter",
+    name: "X (Twitter)",
+    prefix: "TWITTER",
+    consoleUrl: "https://developer.x.com/en/portal/dashboard",
+  },
   { id: "slack", name: "Slack", prefix: "SLACK", consoleUrl: "https://api.slack.com/apps" },
-  { id: "gitlab", name: "GitLab", prefix: "GITLAB", consoleUrl: "https://gitlab.com/-/user_settings/applications" },
-  { id: "linear", name: "Linear", prefix: "LINEAR", consoleUrl: "https://linear.app/settings/api/applications" },
-  { id: "notion", name: "Notion", prefix: "NOTION", consoleUrl: "https://www.notion.so/profile/integrations" },
-  { id: "figma", name: "Figma", prefix: "FIGMA", consoleUrl: "https://www.figma.com/developers/apps" },
-  { id: "facebook", name: "Facebook", prefix: "FACEBOOK", consoleUrl: "https://developers.facebook.com/apps/" },
-  { id: "spotify", name: "Spotify", prefix: "SPOTIFY", consoleUrl: "https://developer.spotify.com/dashboard" },
-  { id: "twitch", name: "Twitch", prefix: "TWITCH", consoleUrl: "https://dev.twitch.tv/console/apps" },
-  { id: "cloudflare", name: "Cloudflare", prefix: "CLOUDFLARE", consoleUrl: "https://dash.cloudflare.com/" },
+  {
+    id: "gitlab",
+    name: "GitLab",
+    prefix: "GITLAB",
+    consoleUrl: "https://gitlab.com/-/user_settings/applications",
+  },
+  {
+    id: "linear",
+    name: "Linear",
+    prefix: "LINEAR",
+    consoleUrl: "https://linear.app/settings/api/applications",
+  },
+  {
+    id: "notion",
+    name: "Notion",
+    prefix: "NOTION",
+    consoleUrl: "https://www.notion.so/profile/integrations",
+  },
+  {
+    id: "figma",
+    name: "Figma",
+    prefix: "FIGMA",
+    consoleUrl: "https://www.figma.com/developers/apps",
+  },
+  {
+    id: "facebook",
+    name: "Facebook",
+    prefix: "FACEBOOK",
+    consoleUrl: "https://developers.facebook.com/apps/",
+  },
+  {
+    id: "spotify",
+    name: "Spotify",
+    prefix: "SPOTIFY",
+    consoleUrl: "https://developer.spotify.com/dashboard",
+  },
+  {
+    id: "twitch",
+    name: "Twitch",
+    prefix: "TWITCH",
+    consoleUrl: "https://dev.twitch.tv/console/apps",
+  },
+  {
+    id: "cloudflare",
+    name: "Cloudflare",
+    prefix: "CLOUDFLARE",
+    consoleUrl: "https://dash.cloudflare.com/",
+  },
 ];
 
 function parseArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
-    if (!token || !token.startsWith("--")) continue;
+    if (!token?.startsWith("--")) continue;
     const key = token.slice(2);
     const next = argv[i + 1];
     if (!next || next.startsWith("--")) {
@@ -190,12 +267,16 @@ Options:
       console.log("\nedge-auth Setup Wizard");
       console.log("Available providers:", BUILTIN_PROVIDERS.map((p) => p.id).join(", "));
       console.log("Special setups:      custom-oidc, email, turnstile\n");
-      providerId = (await ask("Which provider or service would you like to configure?", "github")).toLowerCase();
+      providerId = (
+        await ask("Which provider or service would you like to configure?", "github")
+      ).toLowerCase();
     }
 
     let target = typeof args.target === "string" ? args.target.toLowerCase() : "";
     if (target !== "local" && target !== "prod") {
-      target = (await ask("Save target (local = .dev.vars, prod = wrangler secret put)", "local")).toLowerCase();
+      target = (
+        await ask("Save target (local = .dev.vars, prod = wrangler secret put)", "local")
+      ).toLowerCase();
     }
     if (target !== "local" && target !== "prod") {
       throw new Error("Target must be 'local' or 'prod'.");
@@ -205,30 +286,53 @@ Options:
       typeof args["base-url"] === "string"
         ? baseUrl
         : target === "prod"
-          ? (await ask("Production BETTER_AUTH_URL (for exact Callback URL)", "https://auth.yourdomain.com")).replace(/\/+$/, "")
+          ? (
+              await ask(
+                "Production BETTER_AUTH_URL (for exact Callback URL)",
+                "https://auth.yourdomain.com",
+              )
+            ).replace(/\/+$/, "")
           : baseUrl;
 
     if (providerId === "custom-oidc") {
-      const id = (typeof args.id === "string" ? args.id : await ask("Provider ID (lowercase, e.g. okta, auth0, keycloak)")).toLowerCase();
-      const name = typeof args.name === "string" ? args.name : await ask("Display name on Sign-In button", id.toUpperCase());
+      const id = (
+        typeof args.id === "string"
+          ? args.id
+          : await ask("Provider ID (lowercase, e.g. okta, auth0, keycloak)")
+      ).toLowerCase();
+      const name =
+        typeof args.name === "string"
+          ? args.name
+          : await ask("Display name on Sign-In button", id.toUpperCase());
       console.log(`\nRegister this Callback URL in ${name}:`);
       console.log(`  ${effectiveBase}/api/auth/callback/${id}\n`);
       const discoveryUrl =
         typeof args["discovery-url"] === "string"
           ? args["discovery-url"]
           : await ask("OIDC Discovery URL (https://.../.well-known/openid-configuration)");
-      const clientId = typeof args["client-id"] === "string" ? args["client-id"] : await ask("Client ID");
+      const clientId =
+        typeof args["client-id"] === "string" ? args["client-id"] : await ask("Client ID");
       const clientSecret =
-        typeof args["client-secret"] === "string" ? args["client-secret"] : await ask("Client Secret");
+        typeof args["client-secret"] === "string"
+          ? args["client-secret"]
+          : await ask("Client Secret");
       const scopesCsv =
-        typeof args.scopes === "string" ? args.scopes : await ask("Scopes (comma-separated)", "openid,email,profile");
-      const scopes = scopesCsv.split(",").map((s) => s.trim()).filter(Boolean);
+        typeof args.scopes === "string"
+          ? args.scopes
+          : await ask("Scopes (comma-separated)", "openid,email,profile");
+      const scopes = scopesCsv
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       const domainsCsv =
         typeof args.domains === "string"
           ? args.domains
           : typeof args["client-id"] === "string"
             ? ""
-            : await ask("Enterprise SSO email domains (optional comma-separated, e.g. acme.com)", "");
+            : await ask(
+                "Enterprise SSO email domains (optional comma-separated, e.g. acme.com)",
+                "",
+              );
       const domains = domainsCsv
         .split(",")
         .map((d) => d.trim().toLowerCase().replace(/^@+/, ""))
@@ -252,14 +356,32 @@ Options:
     }
 
     if (providerId === "email") {
-      console.log("\nEmail transport setup (Cloudflare Email Service, Resend, or Signed Email Webhook):");
-      console.log("  - Native CF Email: onboard domain in Dashboard -> Compute -> Email Service & uncomment send_email in wrangler.jsonc");
+      console.log(
+        "\nEmail transport setup (Cloudflare Email Service, Resend, or Signed Email Webhook):",
+      );
+      console.log(
+        "  - Native CF Email: onboard domain in Dashboard -> Compute -> Email Service & uncomment send_email in wrangler.jsonc",
+      );
       console.log("  - Resend: set RESEND_API_KEY + EMAIL_FROM");
-      console.log("  - Self-hosted / custom relay: set EMAIL_WEBHOOK_URL + EMAIL_WEBHOOK_SECRET + EMAIL_FROM\n");
-      const emailFrom = typeof args.from === "string" ? args.from : await ask("EMAIL_FROM", "edge-auth <noreply@yourdomain.com>");
-      const replyTo = typeof args["reply-to"] === "string" ? args["reply-to"] : await ask("EMAIL_REPLY_TO (optional)", "");
-      const resendKey = typeof args["resend-key"] === "string" ? args["resend-key"] : await ask("RESEND_API_KEY (optional)", "");
-      const webhookUrl = typeof args["webhook-url"] === "string" ? args["webhook-url"] : await ask("EMAIL_WEBHOOK_URL (optional custom relay)", "");
+      console.log(
+        "  - Self-hosted / custom relay: set EMAIL_WEBHOOK_URL + EMAIL_WEBHOOK_SECRET + EMAIL_FROM\n",
+      );
+      const emailFrom =
+        typeof args.from === "string"
+          ? args.from
+          : await ask("EMAIL_FROM", "edge-auth <noreply@yourdomain.com>");
+      const replyTo =
+        typeof args["reply-to"] === "string"
+          ? args["reply-to"]
+          : await ask("EMAIL_REPLY_TO (optional)", "");
+      const resendKey =
+        typeof args["resend-key"] === "string"
+          ? args["resend-key"]
+          : await ask("RESEND_API_KEY (optional)", "");
+      const webhookUrl =
+        typeof args["webhook-url"] === "string"
+          ? args["webhook-url"]
+          : await ask("EMAIL_WEBHOOK_URL (optional custom relay)", "");
       const webhookSecret =
         webhookUrl && typeof args["webhook-secret"] === "string"
           ? args["webhook-secret"]
@@ -276,7 +398,8 @@ Options:
     }
 
     if (providerId === "turnstile") {
-      const siteKey = typeof args["site-key"] === "string" ? args["site-key"] : await ask("TURNSTILE_SITE_KEY");
+      const siteKey =
+        typeof args["site-key"] === "string" ? args["site-key"] : await ask("TURNSTILE_SITE_KEY");
       const secret = typeof args.secret === "string" ? args.secret : await ask("TURNSTILE_SECRET");
       const hostnames =
         typeof args.hostnames === "string"

@@ -12,6 +12,7 @@ import {
   jwt,
   magicLink,
   organization,
+  twoFactor,
 } from "better-auth/plugins";
 import { apiKey } from "@better-auth/api-key";
 import { passkey } from "@better-auth/passkey";
@@ -27,11 +28,13 @@ import {
   type DevEmailRecord,
 } from "@edge-auth/cloudflare";
 import {
+  applyEmailTemplate,
   GUEST_EMAIL_DOMAIN,
   isGuestEmail,
   isTripleGatedDevAllowed,
   resolveConfig,
 } from "./config.js";
+import type { EmailTemplateKind } from "./config.js";
 import type { EdgeAuthEnv } from "./env.js";
 import { createCustomProviderProfileMapper } from "./providers.js";
 
@@ -141,6 +144,57 @@ export function createWorkerEmailSender(
   });
 }
 
+const SENSITIVE_AUTH_PATH_PREFIXES = [
+  "/sign-in",
+  "/sign-up",
+  "/change-password",
+  "/change-email",
+  "/reset-password",
+  "/request-password-reset",
+  "/forget-password",
+  "/send-verification-email",
+  "/verify-email",
+  "/email-otp",
+  "/magic-link",
+  "/two-factor",
+  "/passkey/verify",
+  "/delete-user",
+  "/organization/invite-member",
+];
+
+/** True for credential, verification and email-sending routes (kept in the strict D1 limiter). */
+export function isSensitiveAuthPath(url: string): boolean {
+  let pathname: string;
+  try {
+    pathname = new URL(url).pathname.replace(/\/+/g, "/").replace(/\/$/, "").toLowerCase();
+  } catch {
+    return true;
+  }
+  const authPath = pathname.startsWith("/api/auth/")
+    ? pathname.slice("/api/auth".length)
+    : pathname;
+  return SENSITIVE_AUTH_PATH_PREFIXES.some(
+    (prefix) =>
+      authPath === prefix || authPath.startsWith(`${prefix}/`) || authPath.startsWith(`${prefix}-`),
+  );
+}
+
+/**
+ * Returns the request origin when it is an exact `PROXY_ORIGINS` entry, otherwise BETTER_AUTH_URL.
+ */
+export function resolveAuthBaseUrl(
+  config: ReturnType<typeof resolveConfig>,
+  request?: Request,
+): string {
+  if (!request || config.proxyOrigins.length === 0) return config.baseUrl;
+  try {
+    const origin = new URL(request.url).origin;
+    return config.proxyOrigins.includes(origin) ? origin : config.baseUrl;
+  } catch {
+    return config.baseUrl;
+  }
+}
+
 /**
  * Per-invocation Better Auth 1.7+ factory.
  * Enforces Cloudflare Workers best practice: zero module-level mutable request state.
@@ -175,13 +229,30 @@ export function createAuth(
           },
         };
 
+  // Per-request base URL: a request that arrived through `proxyAuth()` on an allowlisted
+  // PROXY_ORIGINS origin keeps every redirect, callback and email link on that first-party origin.
+  // Anything else (including spoofed hosts) uses the canonical BETTER_AUTH_URL.
+  const authBaseUrl = resolveAuthBaseUrl(config, request);
+
   // Exact trusted origins for this request (also used as the WebAuthn expected origins so
   // passkeys work from first-party consumer origins mounted via `proxyAuth()`).
   const trustedOrigins = resolveTrustedOriginsForRequest(
     request,
     config.trustedOriginPatterns,
-    config.baseUrl,
+    authBaseUrl,
   );
+  if (!trustedOrigins.includes(config.baseUrl)) trustedOrigins.push(config.baseUrl);
+
+  // Owner-editable email copy (EMAIL_TEMPLATES). Placeholders: {brand} {name} {email} {otp} {newEmail}.
+  const emailCopy = (
+    kind: string,
+    defaults: { subject: string; heading: string; body: string; ctaLabel?: string },
+    vars: Record<string, string | undefined> = {},
+  ) =>
+    applyEmailTemplate(config.emailTemplates[kind as EmailTemplateKind], defaults, {
+      brand: config.brandName,
+      ...vars,
+    });
 
   const schedule = (promise: Promise<unknown>): void => {
     if (ctx) {
@@ -215,7 +286,7 @@ export function createAuth(
 
   return betterAuth({
     appName: config.brandName,
-    baseURL: config.baseUrl,
+    baseURL: authBaseUrl,
     secret: config.secret,
     ...(config.rotatedSecrets.length > 0 ? { secrets: config.rotatedSecrets } : {}),
     database: env.DB,
@@ -234,18 +305,28 @@ export function createAuth(
       changeEmail: {
         enabled: true,
         async sendChangeEmailConfirmation({ user, newEmail, url }) {
+          const copy = emailCopy(
+            "change-email",
+            {
+              subject: `Confirm your ${config.brandName} email change`,
+              heading: "Confirm your email change",
+              body: `Hi ${user.name || "there"}, confirm changing your ${config.brandName} email address to ${newEmail}.`,
+              ctaLabel: "Confirm Email Change",
+            },
+            { name: user.name, email: user.email, newEmail },
+          );
           const rendered = renderAuthEmail({
             brandName: config.brandName,
             brandAccentColor: config.brandAccentColor,
-            heading: "Confirm your email change",
-            body: `Hi ${user.name || "there"}, confirm changing your ${config.brandName} email address to ${newEmail}.`,
-            ctaLabel: "Confirm Email Change",
+            heading: copy.heading,
+            body: copy.body,
+            ctaLabel: copy.ctaLabel,
             ctaUrl: url,
           });
           schedule(
             emailSender.send({
               to: user.email,
-              subject: `Confirm your ${config.brandName} email change`,
+              subject: copy.subject,
               ...rendered,
               meta: { kind: "change-email", url },
             }),
@@ -255,18 +336,28 @@ export function createAuth(
       deleteUser: {
         enabled: true,
         async sendDeleteAccountVerification({ user, url }) {
+          const copy = emailCopy(
+            "delete-account",
+            {
+              subject: `Confirm deleting your ${config.brandName} account`,
+              heading: "Confirm account deletion",
+              body: `Hi ${user.name || "there"}, we received a request to permanently delete your ${config.brandName} account. Click below to confirm.`,
+              ctaLabel: "Confirm Deletion",
+            },
+            { name: user.name, email: user.email },
+          );
           const rendered = renderAuthEmail({
             brandName: config.brandName,
             brandAccentColor: config.brandAccentColor,
-            heading: "Confirm account deletion",
-            body: `Hi ${user.name || "there"}, we received a request to permanently delete your ${config.brandName} account. Click below to confirm.`,
-            ctaLabel: "Confirm Deletion",
+            heading: copy.heading,
+            body: copy.body,
+            ctaLabel: copy.ctaLabel,
             ctaUrl: url,
           });
           schedule(
             emailSender.send({
               to: user.email,
-              subject: `Confirm deleting your ${config.brandName} account`,
+              subject: copy.subject,
               ...rendered,
               meta: { kind: "delete-account", url },
             }),
@@ -281,18 +372,28 @@ export function createAuth(
       maxPasswordLength: 128,
       ...(passwordHasher ? { password: passwordHasher } : {}),
       async sendResetPassword({ user, url }) {
+        const copy = emailCopy(
+          "reset-password",
+          {
+            subject: `Reset your ${config.brandName} password`,
+            heading: "Reset your password",
+            body: `Hi ${user.name || "there"}, click the button below to reset your password.`,
+            ctaLabel: "Reset Password",
+          },
+          { name: user.name, email: user.email },
+        );
         const rendered = renderAuthEmail({
           brandName: config.brandName,
           brandAccentColor: config.brandAccentColor,
-          heading: "Reset your password",
-          body: `Hi ${user.name || "there"}, click the button below to reset your password.`,
-          ctaLabel: "Reset Password",
+          heading: copy.heading,
+          body: copy.body,
+          ctaLabel: copy.ctaLabel,
           ctaUrl: url,
         });
         schedule(
           emailSender.send({
             to: user.email,
-            subject: `Reset your ${config.brandName} password`,
+            subject: copy.subject,
             ...rendered,
             meta: { kind: "reset-password", url },
           }),
@@ -302,16 +403,25 @@ export function createAuth(
         if (!config.emailSecurityAlerts || (!config.hasRealEmailTransport && !devInboxAllowed)) {
           return;
         }
+        const copy = emailCopy(
+          "security-alert",
+          {
+            subject: `Security alert: ${config.brandName} password updated`,
+            heading: "Your password was updated",
+            body: `Hi ${user.name || "there"}, the password for your ${config.brandName} account was just changed. If this wasn't you, reset your password immediately or contact an administrator.`,
+          },
+          { name: user.name, email: user.email },
+        );
         const rendered = renderAuthEmail({
           brandName: config.brandName,
           brandAccentColor: config.brandAccentColor,
-          heading: "Your password was updated",
-          body: `Hi ${user.name || "there"}, the password for your ${config.brandName} account was just changed. If this wasn't you, reset your password immediately or contact an administrator.`,
+          heading: copy.heading,
+          body: copy.body,
         });
         schedule(
           emailSender.send({
             to: user.email,
-            subject: `Security alert: ${config.brandName} password updated`,
+            subject: copy.subject,
             ...rendered,
             meta: { kind: "security-alert" },
           }),
@@ -322,18 +432,28 @@ export function createAuth(
       sendOnSignUp: config.hasRealEmailTransport || devInboxAllowed,
       autoSignInAfterVerification: true,
       async sendVerificationEmail({ user, url }) {
+        const copy = emailCopy(
+          "verify-email",
+          {
+            subject: `Verify your ${config.brandName} email`,
+            heading: "Verify your email",
+            body: `Welcome to ${config.brandName}! Confirm your email address to activate your account.`,
+            ctaLabel: "Verify Email",
+          },
+          { name: user.name, email: user.email },
+        );
         const rendered = renderAuthEmail({
           brandName: config.brandName,
           brandAccentColor: config.brandAccentColor,
-          heading: "Verify your email",
-          body: `Welcome to ${config.brandName}! Confirm your email address to activate your account.`,
-          ctaLabel: "Verify Email",
+          heading: copy.heading,
+          body: copy.body,
+          ctaLabel: copy.ctaLabel,
           ctaUrl: url,
         });
         schedule(
           emailSender.send({
             to: user.email,
-            subject: `Verify your ${config.brandName} email`,
+            subject: copy.subject,
             ...rendered,
             meta: { kind: "verify-email", url },
           }),
@@ -343,18 +463,28 @@ export function createAuth(
         if (!config.emailSecurityAlerts || (!config.hasRealEmailTransport && !devInboxAllowed)) {
           return;
         }
+        const copy = emailCopy(
+          "welcome",
+          {
+            subject: `Welcome to ${config.brandName}`,
+            heading: `Welcome to ${config.brandName}`,
+            body: `Hi ${user.name || "there"}, your email address is verified and your account is ready to use.`,
+            ctaLabel: `Open ${config.brandName}`,
+          },
+          { name: user.name, email: user.email },
+        );
         const rendered = renderAuthEmail({
           brandName: config.brandName,
           brandAccentColor: config.brandAccentColor,
-          heading: `Welcome to ${config.brandName}`,
-          body: `Hi ${user.name || "there"}, your email address is verified and your account is ready to use.`,
-          ctaLabel: `Open ${config.brandName}`,
+          heading: copy.heading,
+          body: copy.body,
+          ctaLabel: copy.ctaLabel,
           ctaUrl: config.baseUrl,
         });
         schedule(
           emailSender.send({
             to: user.email,
-            subject: `Welcome to ${config.brandName}`,
+            subject: copy.subject,
             ...rendered,
             meta: { kind: "welcome", url: config.baseUrl },
           }),
@@ -378,10 +508,22 @@ export function createAuth(
         "/email-otp/send-verification-otp": { window: 60, max: 5 },
         "/sign-in/magic-link": { window: 60, max: 5 },
         "/sign-in/anonymous": { window: 60, max: 5 },
+        "/two-factor/verify-totp": { window: 60, max: 10 },
+        "/two-factor/verify-backup-code": { window: 60, max: 5 },
+        // Must stay LAST: Better Auth uses the first matching key. D1 writes one row per
+        // rate-limited request, so in `sensitive` mode only credential and email-sending endpoints
+        // are counted in D1; everything else (get-session, jwks, sign-out, list-sessions ...) relies
+        // on the zero-write Workers Rate Limiting flood shield.
+        ...(config.d1RateLimitMode === "sensitive"
+          ? {
+              "/**": (req: Request, currentRule: { window: number; max: number }) =>
+                isSensitiveAuthPath(req.url) ? currentRule : (false as const),
+            }
+          : {}),
       },
     },
     advanced: {
-      useSecureCookies: config.baseUrl.startsWith("https://"),
+      useSecureCookies: authBaseUrl.startsWith("https://"),
       ...(config.cookieDomain
         ? {
             crossSubDomainCookies: {
@@ -506,20 +648,33 @@ export function createAuth(
       admin(),
       ...(config.anonymousLogin ? [anonymous({ emailDomainName: GUEST_EMAIL_DOMAIN })] : []),
       bearer(),
+      twoFactor({
+        issuer: config.brandName,
+      }),
       magicLink({
         async sendMagicLink({ email, url }) {
+          const copy = emailCopy(
+            "magic-link",
+            {
+              subject: `Sign in to ${config.brandName}`,
+              heading: "Your magic sign-in link",
+              body: `Click the link below to sign in to ${config.brandName}. This link expires shortly.`,
+              ctaLabel: "Sign In",
+            },
+            { email },
+          );
           const rendered = renderAuthEmail({
             brandName: config.brandName,
             brandAccentColor: config.brandAccentColor,
-            heading: "Your magic sign-in link",
-            body: `Click the link below to sign in to ${config.brandName}. This link expires shortly.`,
-            ctaLabel: "Sign In",
+            heading: copy.heading,
+            body: copy.body,
+            ctaLabel: copy.ctaLabel,
             ctaUrl: url,
           });
           schedule(
             emailSender.send({
               to: email,
-              subject: `Sign in to ${config.brandName}`,
+              subject: copy.subject,
               ...rendered,
               meta: { kind: "magic-link", url },
             }),
@@ -528,17 +683,26 @@ export function createAuth(
       }),
       emailOTP({
         async sendVerificationOTP({ email, otp, type }) {
+          const copy = emailCopy(
+            "otp",
+            {
+              subject: `${otp} is your ${config.brandName} verification code`,
+              heading: "Your verification code",
+              body: `Use this one-time code to complete your ${type.replaceAll("-", " ")} request.`,
+            },
+            { email, otp },
+          );
           const rendered = renderAuthEmail({
             brandName: config.brandName,
             brandAccentColor: config.brandAccentColor,
-            heading: "Your verification code",
-            body: `Use this one-time code to complete your ${type.replaceAll("-", " ")} request.`,
+            heading: copy.heading,
+            body: copy.body,
             otp,
           });
           schedule(
             emailSender.send({
               to: email,
-              subject: `${otp} is your ${config.brandName} verification code`,
+              subject: copy.subject,
               ...rendered,
               meta: { kind: "otp", otp },
             }),
@@ -568,18 +732,28 @@ export function createAuth(
             organization({
               async sendInvitationEmail(data) {
                 const inviteUrl = `${config.baseUrl}/auth/sign-in?invitation=${encodeURIComponent(data.id)}`;
+                const copy = emailCopy(
+                  "org-invite",
+                  {
+                    subject: `Invitation to join ${data.organization.name} on ${config.brandName}`,
+                    heading: `You're invited to join ${data.organization.name}`,
+                    body: `${data.inviter.user.name || data.inviter.user.email} invited you to join ${data.organization.name} on ${config.brandName} as ${data.role}.`,
+                    ctaLabel: "Accept Invitation",
+                  },
+                  { email: data.email },
+                );
                 const rendered = renderAuthEmail({
                   brandName: config.brandName,
                   brandAccentColor: config.brandAccentColor,
-                  heading: `You're invited to join ${data.organization.name}`,
-                  body: `${data.inviter.user.name || data.inviter.user.email} invited you to join ${data.organization.name} on ${config.brandName} as ${data.role}.`,
-                  ctaLabel: "Accept Invitation",
+                  heading: copy.heading,
+                  body: copy.body,
+                  ctaLabel: copy.ctaLabel,
                   ctaUrl: inviteUrl,
                 });
                 schedule(
                   emailSender.send({
                     to: data.email,
-                    subject: `Invitation to join ${data.organization.name} on ${config.brandName}`,
+                    subject: copy.subject,
                     ...rendered,
                     meta: { kind: "org-invite", url: inviteUrl },
                   }),

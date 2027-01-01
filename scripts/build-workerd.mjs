@@ -25,15 +25,15 @@ rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
 // Bundle Worker entrypoint & dependencies into a single ES module using Wrangler's esbuild pipeline
-execFileSync(
-  "pnpm",
-  ["exec", "wrangler", "deploy", "--dry-run", "--outdir", outDir],
-  { stdio: "inherit" },
-);
+execFileSync("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", outDir], {
+  stdio: "inherit",
+});
 
 const entryFile = join(outDir, "index.js");
 if (!existsSync(entryFile)) {
-  console.error(`[build:workerd] Expected bundled Worker entrypoint at ${entryFile}, but it was not found.`);
+  console.error(
+    `[build:workerd] Expected bundled Worker entrypoint at ${entryFile}, but it was not found.`,
+  );
   process.exit(1);
 }
 
@@ -89,10 +89,6 @@ const workerdConfig = {
   },
 };
 
-writeFileSync(
-  join(outDir, "wrangler.json"),
-  `${JSON.stringify(workerdConfig, null, 2)}\n`,
-  "utf8",
-);
+writeFileSync(join(outDir, "wrangler.json"), `${JSON.stringify(workerdConfig, null, 2)}\n`, "utf8");
 
 console.log(`[build:workerd] Self-hosted workerd bundle ready at ${outDir}`);

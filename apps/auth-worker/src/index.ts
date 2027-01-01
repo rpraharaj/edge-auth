@@ -106,9 +106,7 @@ app.get("/api/edge-auth/config", (c) => {
       organizationsEnabled: config.organizationsEnabled,
       socialProviders: config.oauthProviders.map((p) => p.id),
       oauthProviders: config.oauthProviders,
-      ssoDiscoveryEnabled: config.customOAuthProviders.some(
-        (p) => (p.domains?.length ?? 0) > 0,
-      ),
+      ssoDiscoveryEnabled: config.customOAuthProviders.some((p) => (p.domains?.length ?? 0) > 0),
       passkeys: true,
       magicLink: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
       emailOtp: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
