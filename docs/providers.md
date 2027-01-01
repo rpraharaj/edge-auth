@@ -115,4 +115,4 @@ Connect **Okta, Auth0, Keycloak, Authentik, ZITADEL, AWS Cognito, or any interna
 
 If you want to add another Better Auth built-in provider (Better Auth bundles 35+ total, e.g., `atlassian`, `dropbox`, `reddit`, `salesforce`, `vercel`, `zoom`) or customize scopes/claim mapping, edit **one single file**:
 
-- [`apps/auth-worker/src/providers.ts`](../apps/auth-worker/src/providers.ts) — add one entry to `BUILTIN_OAUTH_PROVIDERS` (and optionally add its SVG icon in [`apps/auth-worker/ui/src/components/SocialIcons.tsx`](../apps/auth-worker/ui/src/components/SocialIcons.tsx)).
+- [`apps/auth-worker/src/providers.ts`](https://github.com/rpraharaj/edge-auth/blob/main/apps/auth-worker/src/providers.ts) — add one entry to `BUILTIN_OAUTH_PROVIDERS` (and optionally add its SVG icon in [`apps/auth-worker/ui/src/components/SocialIcons.tsx`](https://github.com/rpraharaj/edge-auth/blob/main/apps/auth-worker/ui/src/components/SocialIcons.tsx)).

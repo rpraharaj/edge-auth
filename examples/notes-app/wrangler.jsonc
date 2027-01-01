@@ -1,0 +1,27 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "example-notes-app",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-28",
+  "compatibility_flags": ["nodejs_compat"],
+  "dev": { "port": 8788 },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  // Both bindings point at the edge-auth Worker you deployed (named "edge-auth" by default)
+  "services": [
+    { "binding": "AUTH", "service": "edge-auth", "entrypoint": "EdgeAuthService" },
+    { "binding": "AUTH_HTTP", "service": "edge-auth" }
+  ],
+  // This app's own data. Create it with: npx wrangler d1 create notes-db
+  "d1_databases": [
+    {
+      "binding": "NOTES_DB",
+      "database_name": "notes-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

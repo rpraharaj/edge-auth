@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Notes · edge-auth example</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="top">
+        <h1>Notes</h1>
+        <button type="button" id="sign-out" class="ghost" hidden>Sign out</button>
+      </header>
+
+      <!-- Signed out -->
+      <section id="auth-view" class="card" hidden>
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="true" data-mode="sign-in">Sign in</button>
+          <button type="button" role="tab" aria-selected="false" data-mode="sign-up">Create account</button>
+        </div>
+        <form id="auth-form">
+          <label id="name-field" hidden>
+            Name
+            <input name="name" autocomplete="name" />
+          </label>
+          <label>
+            Email
+            <input name="email" type="email" autocomplete="username" required />
+          </label>
+          <label>
+            Password
+            <input name="password" type="password" minlength="8" autocomplete="current-password" required />
+          </label>
+          <p id="auth-error" class="error" role="alert" hidden></p>
+          <button type="submit" class="primary" id="auth-submit">Sign in</button>
+        </form>
+      </section>
+
+      <!-- Signed in -->
+      <section id="notes-view" hidden>
+        <p class="muted">Signed in as <strong id="who"></strong></p>
+        <form id="note-form" class="card row">
+          <input name="body" maxlength="500" placeholder="Write a note" required aria-label="New note" />
+          <button type="submit" class="primary">Add</button>
+        </form>
+        <ul id="notes" class="card list"></ul>
+        <p id="empty" class="muted" hidden>No notes yet.</p>
+      </section>
+    </main>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

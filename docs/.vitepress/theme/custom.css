@@ -1,0 +1,19 @@
+:root {
+  --vp-c-brand-1: #c2540a;
+  --vp-c-brand-2: #d9650f;
+  --vp-c-brand-3: #f6821f;
+  --vp-c-brand-soft: rgb(246 130 31 / 0.14);
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #f6821f 20%, #fbad41);
+}
+
+.dark {
+  --vp-c-brand-1: #fb9a4b;
+  --vp-c-brand-2: #f6821f;
+  --vp-c-brand-3: #d9650f;
+}
+
+.vp-doc img {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+}

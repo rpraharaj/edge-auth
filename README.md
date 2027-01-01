@@ -19,7 +19,7 @@
 
 <br />
 
-[Architecture](#architecture) · [Quickstart](#quickstart) · [Providers & SSO](#login-providers--enterprise-sso-zero-code) · [Connect Your App](#connect-your-app) · [Configuration](#configuration--zero-code-toggles) · [Cost & Limits](#cost--cloudflare-limits) · [Security](#security--threat-model)
+[**Docs**](https://rpraharaj.github.io/edge-auth/) · [Tutorial](https://rpraharaj.github.io/edge-auth/tutorial/notes-app) · [Architecture](#architecture) · [Quickstart](#quickstart) · [Providers & SSO](#login-providers--enterprise-sso-zero-code) · [Connect Your App](#connect-your-app) · [Configuration](#configuration--zero-code-toggles) · [Cost & Limits](#cost--cloudflare-limits) · [Security](#security--threat-model)
 
 </div>
 
@@ -116,6 +116,8 @@ flowchart TB
 
 ## Quickstart
 
+> New here? Follow the step-by-step [Getting started guide](https://rpraharaj.github.io/edge-auth/guide/getting-started), then [build the example notes app](https://rpraharaj.github.io/edge-auth/tutorial/notes-app).
+
 ### Option 1: One-Click Deploy to Cloudflare
 
 1. Click **Deploy to Cloudflare** at the top of this README.
@@ -123,7 +125,7 @@ flowchart TB
    - `BETTER_AUTH_SECRET` — 32+ random characters (`openssl rand -base64 33`)
    - `BETTER_AUTH_URL` — your Worker's canonical URL (e.g. `https://auth.yourdomain.com`)
    - *(Optional)* `ADMIN_EMAILS`, OAuth provider secrets, `CUSTOM_OAUTH_PROVIDERS`, `ORGANIZATIONS_ENABLED`, `TURNSTILE_*`, `RESEND_API_KEY`, or `WEBHOOK_URL`.
-3. Workers Builds runs `pnpm deploy` (`pnpm build && wrangler d1 migrations apply edge-auth-db --remote && wrangler deploy`).
+3. Workers Builds runs `pnpm run deploy` (`pnpm build && wrangler d1 migrations apply edge-auth-db --remote && wrangler deploy`).
 
 ### Option 2: Self-Host on Your Own Infrastructure (Docker / Kubernetes via `workerd`)
 

@@ -1,0 +1,16 @@
+{
+  "name": "example-notes-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:migrate": "wrangler d1 migrations apply notes-db --local",
+    "dev": "wrangler dev",
+    "deploy": "wrangler d1 migrations apply notes-db --remote && wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@edge-auth/client": "workspace:*",
+    "hono": "^5.0.6"
+  }
+}
