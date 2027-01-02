@@ -15,11 +15,13 @@ If the user provides an existing `edge-auth` URL (e.g. `https://auth.myapp.com`)
 
 | Consumer App Type | Recommended Pattern |
 | :--- | :--- |
-| **Cloudflare Worker API / Full-stack (Hono, TanStack, React Router, SvelteKit, Astro, Next)** | **Service Binding RPC (`EdgeAuthService`) + `proxyAuth()`** |
+| **Cloudflare Worker API / Full-stack (Hono, Astro, SvelteKit, React Router, TanStack Start, Next.js)** | **Service Binding RPC (`EdgeAuthService`) + `proxyAuth()`** (drop-in adapters in `@edge-auth/client/adapters`) |
 | **Static SPA on Workers Assets / Pages (no API Worker)** | Point `better-auth/client` directly at `https://auth.yourdomain.com` and add SPA origin to `TRUSTED_ORIGINS` |
-| **WebSocket / Durable Object Room** | Verify session on upgrade via `env.AUTH.verifySession()` OR mint/verify 30s ticket via `mintWsTicket` / `verifyWsTicket` |
+| **WebSocket / Durable Object Room** | `createDurableObjectAuth()` from `@edge-auth/client/adapters` (`prepareUpgrade` / `verifyUpgrade`) or `mintWsTicket` / `verifyWsTicket` |
 | **External Backend (Node / Python / Go / AWS / Cloud Run)** | Verify EdDSA JWTs locally via `/.well-known/jwks.json` using `@edge-auth/client/jwks` |
-| **AI Agents / M2M** | Pass scoped API key in `x-api-key` or `Authorization: Bearer ea_...`; verify via `env.AUTH.verifyApiKey(key, { requiredScopes })` |
+| **AI Agents / M2M** | Pass scoped (optional org/IP-locked) API key in `x-api-key` or `Authorization: Bearer ea_...`; verify via `env.AUTH.verifyApiKey(key, { requiredScopes, organizationId, clientIp })` |
+| **MCP Servers / OAuth 2.1 Clients** | Enable `OAUTH_PROVIDER_ENABLED="true"` (optional `OAUTH_DYNAMIC_CLIENT_REGISTRATION="true"`), discover via `/.well-known/oauth-authorization-server`, verify `ea_at_*` tokens via `env.AUTH.verifyOAuthToken()` or `edgeAuthMiddleware({ allowOAuthTokens: true })` |
+| **CLIs & Headless Agents (RFC 8628)** | Enable `DEVICE_AUTH_ENABLED="true"`, request code via `POST /api/auth/device/code`, user approves at `/auth/device` |
 
 ## 3. Wire a Cloudflare Worker Consumer (Deterministic Steps)
 
@@ -65,8 +67,9 @@ This endpoint is triple-gated and returns `404` on any deployed Worker.
 - **Enterprise SSO Domain Discovery:** `POST /api/edge-auth/sso/discover` with `{"email":"alice@acme.com"}` resolves domain-mapped OIDC providers automatically.
 - **Two-Step Sign-In:** TOTP + backup codes are built in. When `sign-in/email` returns `twoFactorRedirect: true`, call `POST /api/auth/two-factor/verify-totp` with `{"code":"123456"}`.
 - **First-Party Redirect Flows via `proxyAuth()`:** add each consumer origin to `PROXY_ORIGINS` so OAuth callbacks, magic links, and email links stay on that origin; register `<consumer-origin>/api/auth/callback/<providerId>` with each OAuth provider.
-- **Multi-Tenant Organizations:** set `ORGANIZATIONS_ENABLED="true"` to enable teams, roles, org invite emails, and `activeOrganizationId` on sessions/RPC.
-- **Deterministic CLI:** run `pnpm setup:provider --list --json --base-url <url>` to inspect all callback URLs and secret names, or `pnpm setup:provider --provider <id> --target local|prod --client-id ... --client-secret ...`.
+- **Multi-Tenant Organizations:** set `ORGANIZATIONS_ENABLED="true"` to enable teams, roles, org invite emails, hosted org management, `activeOrganizationId` on sessions/RPC, and `env.AUTH.verifyOrgMembership()`.
+- **Optional Platform Capabilities (all opt-in, default off):** `DEVICE_AUTH_ENABLED="true"` (RFC 8628 CLI login), `OAUTH_PROVIDER_ENABLED="true"` (MCP / OAuth 2.1 + PKCE), `WAITLIST_ENABLED="true"` (waitlist & single-use invite codes when `ALLOW_SIGNUP="false"`), `ADMIN_IMPERSONATION="true"` (audited admin support sessions), `CHECK_BREACHED_PASSWORDS="true"` (HIBP k-anonymity check).
+- **Deterministic CLIs:** run `pnpm setup:cloudflare` to provision D1 + secrets + migrations + deploy in one command, or `pnpm setup:provider --list --json --base-url <url>` to inspect/configure OAuth providers.
 
 ## 6. Email Transports & Self-Hosted `workerd` (Docker / Kubernetes)
 

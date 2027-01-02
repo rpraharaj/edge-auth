@@ -11,12 +11,18 @@ export interface PublicAuthConfig {
   hostedUiEnabled: boolean;
   passwordLogin: boolean;
   allowSignup: boolean;
+  waitlistEnabled?: boolean;
   anonymousLogin?: boolean;
   organizationsEnabled?: boolean;
+  deviceAuthEnabled?: boolean;
+  oauthProviderEnabled?: boolean;
+  adminImpersonation?: boolean;
+  checkBreachedPasswords?: boolean;
   ssoDiscoveryEnabled?: boolean;
   socialProviders: string[];
   oauthProviders?: PublicOAuthProvider[];
   passkeys: boolean;
+  passkeyRpId?: string | null;
   magicLink: boolean;
   emailOtp: boolean;
   turnstileSiteKey: string | null;
@@ -37,6 +43,7 @@ export interface SessionData {
     id: string;
     expiresAt: string;
     activeOrganizationId?: string | null;
+    impersonatedBy?: string | null;
   };
 }
 
@@ -44,6 +51,93 @@ export async function fetchPublicConfig(): Promise<PublicAuthConfig> {
   const res = await fetch("/api/edge-auth/config", { credentials: "include" });
   if (!res.ok) throw new Error("Failed to load auth configuration.");
   return (await res.json()) as PublicAuthConfig;
+}
+
+export async function checkRedirectUrl(rawUrl: string): Promise<string | null> {
+  const res = await fetch("/api/edge-auth/redirect/check", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: rawUrl }),
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  const data = (await res.json().catch(() => ({}))) as { allowed?: boolean; url?: string | null };
+  return data.allowed && typeof data.url === "string" ? data.url : null;
+}
+
+export function isValidBase64Url(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length % 4 !== 1 &&
+    /^[A-Za-z0-9_-]+$/.test(value)
+  );
+}
+
+/**
+ * WebAuthn Signal API synchronization helpers (Modern Web Guidance `passkey-management`).
+ * Always uses server-provided `rpId` & valid unpadded Base64URL identifiers, and logs passive
+ * sync errors via `console.warn` so unsupported or offline vaults never break UX.
+ */
+export async function signalAcceptedPasskeys(
+  rpId: string,
+  userIdBase64Url: string,
+  credentialIds: string[],
+): Promise<void> {
+  const pkc =
+    typeof window !== "undefined"
+      ? (window.PublicKeyCredential as unknown as {
+          signalAllAcceptedCredentials?: (opts: {
+            rpId: string;
+            userId: string;
+            allAcceptedCredentialIds: string[];
+          }) => Promise<void>;
+        })
+      : undefined;
+  if (!pkc?.signalAllAcceptedCredentials) return;
+  if (!rpId || !isValidBase64Url(userIdBase64Url) || !credentialIds.every(isValidBase64Url)) {
+    return;
+  }
+  try {
+    await pkc.signalAllAcceptedCredentials({
+      rpId,
+      userId: userIdBase64Url,
+      allAcceptedCredentialIds: credentialIds,
+    });
+  } catch (err) {
+    console.warn("SignalAllAcceptedCredentials sync warning:", err);
+  }
+}
+
+export async function signalCurrentUserDetails(
+  rpId: string,
+  userIdBase64Url: string,
+  name: string,
+  displayName: string,
+): Promise<void> {
+  const pkc =
+    typeof window !== "undefined"
+      ? (window.PublicKeyCredential as unknown as {
+          signalCurrentUserDetails?: (opts: {
+            rpId: string;
+            userId: string;
+            name: string;
+            displayName: string;
+          }) => Promise<void>;
+        })
+      : undefined;
+  if (!pkc?.signalCurrentUserDetails) return;
+  if (!rpId || !isValidBase64Url(userIdBase64Url)) return;
+  try {
+    await pkc.signalCurrentUserDetails({
+      rpId,
+      userId: userIdBase64Url,
+      name,
+      displayName,
+    });
+  } catch (err) {
+    console.warn("SignalCurrentUserDetails sync warning:", err);
+  }
 }
 
 export async function discoverSsoProvider(
@@ -84,12 +178,16 @@ export async function postAuthJson<T = Record<string, unknown>>(
   path: string,
   body: Record<string, unknown>,
   turnstileToken?: string | null,
+  extraHeaders?: Record<string, string>,
 ): Promise<{
   ok: boolean;
   status: number;
   data: T & { message?: string; error?: string | { message?: string } };
 }> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(extraHeaders ?? {}),
+  };
   if (turnstileToken) {
     headers["X-Turnstile-Token"] = turnstileToken;
   }

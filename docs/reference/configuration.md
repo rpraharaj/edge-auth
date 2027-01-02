@@ -29,7 +29,13 @@ Set plain values in `vars` in `wrangler.jsonc`. Set secrets with `npx wrangler s
 | `PROXY_ORIGINS` | Optional | Unset | Exact consumer origins that mount `proxyAuth()`; redirects and email links stay on them |
 | `D1_RATE_LIMIT` | Optional | `sensitive` | `sensitive`: Better Auth's D1 limiter counts only credential and email-sending routes (no D1 write per `get-session`). `all`: every auth request |
 | `EMAIL_TEMPLATES` | Optional | Built-in copy | JSON keyed by email kind (`verify-email`, `reset-password`, `magic-link`, `otp`, `change-email`, `delete-account`, `welcome`, `security-alert`, `org-invite`) with `subject` / `heading` / `body` / `ctaLabel`. Placeholders: `{brand}` `{name}` `{email}` `{otp}` `{newEmail}` |
-| `AUDIT_LOG_RETENTION_DAYS` | Optional | `90` | Daily cron trigger prunes expired sessions, verifications, rate limits, and old audit logs |
+| `DEVICE_AUTH_ENABLED` | Optional | `false` | Enables RFC 8628 Device Authorization Flow (`/api/auth/device/*` + hosted `/auth/device` UI) for CLIs and headless AI agents |
+| `OAUTH_PROVIDER_ENABLED` | Optional | `false` | Enables OAuth 2.1 / MCP Authorization Server (`/.well-known/oauth-authorization-server`, mandatory PKCE S256, refresh rotation, `/auth/consent` UI) |
+| `OAUTH_DYNAMIC_CLIENT_REGISTRATION` | Optional | `true` | Allows RFC 7591 Dynamic Client Registration (`POST /api/oauth/register`) when `OAUTH_PROVIDER_ENABLED=true` |
+| `WAITLIST_ENABLED` | Optional | `false` | Enables public waitlist (`POST /api/edge-auth/waitlist`), admin approval queue, and single-use `EA-XXXX-XXXX` invite codes that bypass `ALLOW_SIGNUP=false` |
+| `CHECK_BREACHED_PASSWORDS` | Optional | `false` | Enables Have I Been Pwned k-anonymity SHA-1 prefix screening on sign-up, password reset, and password change |
+| `ADMIN_IMPERSONATION` | Optional | `false` | Enables 1-hour audited admin user impersonation (`POST /api/edge-auth/admin/users/:id/impersonate`; non-admin targets only) |
+| `AUDIT_LOG_RETENTION_DAYS` | Optional | `90` | Daily cron trigger prunes expired sessions, verifications, rate limits, device/OAuth tokens, webhook deliveries, and old audit logs |
 
 ## Local development only
 

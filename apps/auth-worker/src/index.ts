@@ -6,15 +6,22 @@ import {
   readBoundedText,
   verifyTurnstileToken,
 } from "@edge-auth/cloudflare";
-import { createAuth } from "./auth.js";
-import { isTripleGatedDevAllowed, resolveConfig } from "./config.js";
+import { createAuth, recordAuditLog } from "./auth.js";
+import { isAllowedRedirectUrl, isTripleGatedDevAllowed, resolveConfig } from "./config.js";
 import { ensureAutoMigrated } from "./db/auto-migrate.js";
 import type { EdgeAuthEnv } from "./env.js";
 import { discoverSsoProviderByEmail } from "./providers.js";
+import { createAccountRoutes } from "./routes/account.js";
 import { createAdminRoutes } from "./routes/admin.js";
 import { createApiKeyRoutes } from "./routes/api-keys.js";
 import { createDevInboxRoutes } from "./routes/dev-inbox.js";
 import { renderLlmsTxt } from "./routes/llms.js";
+import {
+  createOAuthProviderRoutes,
+  renderOAuthAuthorizationServerMetadata,
+  renderOAuthProtectedResourceMetadata,
+} from "./routes/oauth-provider.js";
+import { createWaitlistRoutes } from "./routes/waitlist.js";
 
 export { EdgeAuthService } from "./rpc.js";
 
@@ -71,7 +78,7 @@ app.use("/api/*", async (c, next) => {
         c.header("Access-Control-Allow-Credentials", "true");
         c.header(
           "Access-Control-Allow-Headers",
-          "Content-Type, Authorization, X-API-Key, X-Turnstile-Token",
+          "Content-Type, Authorization, X-API-Key, X-Turnstile-Token, X-Edge-Auth-Invite-Code",
         );
         c.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
         c.header("Vary", "Origin");
@@ -102,12 +109,18 @@ app.get("/api/edge-auth/config", (c) => {
       hostedUiEnabled: config.hostedUiEnabled,
       passwordLogin: config.passwordLogin,
       allowSignup: config.allowSignup,
+      waitlistEnabled: config.waitlistEnabled,
       anonymousLogin: config.anonymousLogin,
       organizationsEnabled: config.organizationsEnabled,
+      deviceAuthEnabled: config.deviceAuthEnabled,
+      oauthProviderEnabled: config.oauthProviderEnabled,
+      adminImpersonation: config.adminImpersonation,
+      checkBreachedPasswords: config.checkBreachedPasswords,
       socialProviders: config.oauthProviders.map((p) => p.id),
       oauthProviders: config.oauthProviders,
       ssoDiscoveryEnabled: config.customOAuthProviders.some((p) => (p.domains?.length ?? 0) > 0),
       passkeys: true,
+      passkeyRpId: config.passkeyRpId ?? null,
       magicLink: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
       emailOtp: config.hasRealEmailTransport || isTripleGatedDevAllowed(c.env, c.req.raw),
       turnstileSiteKey: config.turnstile.enabled ? config.turnstile.siteKey : null,
@@ -116,6 +129,24 @@ app.get("/api/edge-auth/config", (c) => {
     200,
     { "Cache-Control": "public, max-age=60" },
   );
+});
+
+// Validates hosted post-auth ?redirect= URLs against server TRUSTED_ORIGINS & PROXY_ORIGINS
+app.post("/api/edge-auth/redirect/check", async (c) => {
+  const config = resolveConfig(c.env, c.req.raw);
+  const bounded = await readBoundedText(c.req.raw, 4096);
+  if (!bounded.ok) {
+    return c.json({ error: "EDGE_AUTH_PAYLOAD_TOO_LARGE" }, 413);
+  }
+  let candidate = "";
+  try {
+    const parsed = JSON.parse(bounded.text) as { url?: unknown };
+    if (typeof parsed.url === "string") candidate = parsed.url;
+  } catch {
+    return c.json({ allowed: false, url: null });
+  }
+  const safeUrl = isAllowedRedirectUrl(candidate, config);
+  return c.json({ allowed: Boolean(safeUrl), url: safeUrl });
 });
 
 // Rate-limited enterprise SSO email-domain auto-discovery
@@ -162,6 +193,30 @@ app.get("/.well-known/jwks.json", async (c) => {
   return out;
 });
 
+// RFC 8414 OAuth 2.1 / MCP Authorization Server metadata (opt-in via OAUTH_PROVIDER_ENABLED=true)
+app.get("/.well-known/oauth-authorization-server", (c) => {
+  const config = resolveConfig(c.env, c.req.raw);
+  if (!config.oauthProviderEnabled) {
+    return c.json({ error: "Not found" }, 404);
+  }
+  return c.json(renderOAuthAuthorizationServerMetadata(config), 200, {
+    "Cache-Control": "public, max-age=300",
+    "Access-Control-Allow-Origin": "*",
+  });
+});
+
+// RFC 9728 OAuth 2.1 / MCP Protected Resource metadata
+app.get("/.well-known/oauth-protected-resource", (c) => {
+  const config = resolveConfig(c.env, c.req.raw);
+  if (!config.oauthProviderEnabled) {
+    return c.json({ error: "Not found" }, 404);
+  }
+  return c.json(renderOAuthProtectedResourceMetadata(config), 200, {
+    "Cache-Control": "public, max-age=300",
+    "Access-Control-Allow-Origin": "*",
+  });
+});
+
 // Toggleable public `/llms.txt` for coding agents
 app.get("/llms.txt", (c) => {
   const config = resolveConfig(c.env, c.req.raw);
@@ -173,6 +228,15 @@ app.get("/llms.txt", (c) => {
     "Cache-Control": "public, max-age=300",
   });
 });
+
+// OAuth 2.1 / MCP Authorization Server (`/api/oauth/*`, gated on OAUTH_PROVIDER_ENABLED)
+app.route("/api/oauth", createOAuthProviderRoutes());
+
+// Public Waitlist & Invite Codes (`/api/edge-auth/waitlist/*`, gated on WAITLIST_ENABLED)
+app.route("/api/edge-auth/waitlist", createWaitlistRoutes());
+
+// Self-service Account helpers (`/api/edge-auth/account/*`)
+app.route("/api/edge-auth/account", createAccountRoutes());
 
 // Self-service Agent API Keys (`/api/edge-auth/api-keys/*`)
 app.route("/api/edge-auth/api-keys", createApiKeyRoutes());
@@ -196,6 +260,11 @@ app.all("/api/auth/*", async (c) => {
     .replace(/\/+/g, "/")
     .replace(/\/$/, "")
     .toLowerCase();
+
+  // Enforce opt-in ADMIN_IMPERSONATION invariant at the sink (blocks direct Better Auth endpoint)
+  if (normalizedPath === "/api/auth/admin/impersonate-user" && !config.adminImpersonation) {
+    return c.json({ error: "EDGE_AUTH_IMPERSONATION_DISABLED" }, 403);
+  }
 
   // Enforce bounded request body on write methods
   let rawBodyText: string | undefined;
@@ -252,7 +321,16 @@ app.all("/api/auth/*", async (c) => {
 
   // Pass pre-resolved config so we never re-parse env vars per request
   const auth = createAuth(c.env, c.executionCtx, c.req.raw, config);
-  return auth.handler(c.req.raw);
+  const res = await auth.handler(c.req.raw);
+  if (normalizedPath === "/api/auth/admin/stop-impersonating" && res.ok) {
+    c.executionCtx.waitUntil(
+      recordAuditLog(c.env, {
+        event: "admin.impersonate_stopped",
+        request: c.req.raw,
+      }),
+    );
+  }
+  return res;
 });
 
 // Static Assets fallback for Hosted Login UI & Admin Dashboard
@@ -309,6 +387,24 @@ export default {
           .bind(rateLimitCutoffMs)
           .run(),
         env.DB.prepare(`DELETE FROM "audit_log" WHERE "createdAt" <= ?`).bind(auditCutoffIso).run(),
+        env.DB.prepare(`DELETE FROM "deviceCode" WHERE "expiresAt" <= ?`)
+          .bind(nowIso)
+          .run()
+          .catch(() => {}),
+        env.DB.prepare(`DELETE FROM "oauth_auth_code" WHERE "expiresAt" <= ?`)
+          .bind(nowIso)
+          .run()
+          .catch(() => {}),
+        env.DB.prepare(
+          `DELETE FROM "oauth_access_token" WHERE ("expiresAt" <= ? AND ("refreshExpiresAt" IS NULL OR "refreshExpiresAt" <= ?)) OR ("revokedAt" IS NOT NULL AND "revokedAt" <= ?)`,
+        )
+          .bind(nowIso, nowIso, auditCutoffIso)
+          .run()
+          .catch(() => {}),
+        env.DB.prepare(`DELETE FROM "webhook_delivery" WHERE "createdAt" <= ?`)
+          .bind(auditCutoffIso)
+          .run()
+          .catch(() => {}),
       ]),
     );
   },

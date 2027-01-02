@@ -20,6 +20,7 @@ export interface EdgeAuthSession {
   ipAddress: string | null;
   userAgent: string | null;
   activeOrganizationId?: string | null;
+  impersonatedBy?: string | null;
 }
 
 export interface VerifiedSessionResult {
@@ -36,7 +37,27 @@ export interface VerifiedApiKeyResult {
   name: string | null;
   scopes: string[];
   actorType: "agent";
+  organizationId?: string | null;
   expiresAt: string | null;
+  lastRequest?: string | null;
+}
+
+export interface VerifiedOAuthTokenResult {
+  tokenId: string;
+  clientId: string;
+  userId: string;
+  scopes: string[];
+  resource: string | null;
+  actorType: "agent";
+  expiresAt: string;
+}
+
+export interface OrgMembershipResult {
+  organizationId: string;
+  userId: string;
+  role: string;
+  organizationName: string;
+  organizationSlug: string;
 }
 
 export interface VerifiedIdentity {
@@ -46,8 +67,10 @@ export interface VerifiedIdentity {
   user?: EdgeAuthUser;
   session?: EdgeAuthSession;
   activeOrganizationId?: string | null;
+  organizationRole?: string | null;
   scopes?: string[];
   keyId?: string;
+  oauthClientId?: string;
 }
 
 export interface DoctorCheck {
@@ -78,8 +101,17 @@ export interface EdgeAuthRpc {
   verifySession(headers: Record<string, string>): Promise<VerifiedSessionResult | null>;
   verifyApiKey(
     key: string,
-    options?: { requiredScopes?: string[] },
+    options?: { requiredScopes?: string[]; clientIp?: string; organizationId?: string },
   ): Promise<VerifiedApiKeyResult | null>;
+  verifyOAuthToken?(
+    token: string,
+    options?: { requiredScopes?: string[]; expectedResource?: string },
+  ): Promise<VerifiedOAuthTokenResult | null>;
+  verifyOrgMembership?(
+    userId: string,
+    organizationId: string,
+    requiredRoles?: string[],
+  ): Promise<OrgMembershipResult | null>;
   mintWsTicket(
     headers: Record<string, string>,
     audience: string,

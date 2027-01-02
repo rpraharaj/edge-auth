@@ -28,6 +28,10 @@
     "./jwks": {
       "types": "./dist/jwks.d.ts",
       "import": "./dist/jwks.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters.d.ts",
+      "import": "./dist/adapters.js"
     }
   },
   "files": [

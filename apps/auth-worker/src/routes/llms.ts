@@ -22,20 +22,23 @@ export function renderLlmsTxt(config: ResolvedEdgeAuthConfig): string {
 - JWKS (EdDSA / Ed25519): ${config.baseUrl}/.well-known/jwks.json
 - Public UI Config: ${config.baseUrl}/api/edge-auth/config
 - Health Check: ${config.baseUrl}/api/edge-auth/health
-${config.hostedUiEnabled ? `- Hosted Sign-In UI: ${config.baseUrl}/auth/sign-in\n- Hosted Sign-Up UI: ${config.baseUrl}/auth/sign-up` : "- Hosted UI: disabled (headless API-only mode)"}
+${config.hostedUiEnabled ? `- Hosted Sign-In UI: ${config.baseUrl}/auth/sign-in (supports ?redirect=<trusted-origin-url>)\n- Hosted Sign-Up UI: ${config.baseUrl}/auth/sign-up` : "- Hosted UI: disabled (headless API-only mode)"}${config.deviceAuthEnabled ? `\n- Device Authorization (RFC 8628 CLI/Agent Flow): POST ${config.baseUrl}/api/auth/device/code · Verify UI: ${config.baseUrl}/auth/device` : ""}${config.oauthProviderEnabled ? `\n- OAuth 2.1 / MCP Server Metadata: ${config.baseUrl}/.well-known/oauth-authorization-server\n- OAuth Protected Resource Metadata: ${config.baseUrl}/.well-known/oauth-protected-resource\n- OAuth Token Endpoint (PKCE S256): ${config.baseUrl}/api/oauth/token` : ""}${config.waitlistEnabled ? `\n- Public Waitlist: POST ${config.baseUrl}/api/edge-auth/waitlist` : ""}
 
 ## Enabled Authentication Capabilities
 - Email + Password: ${config.passwordLogin ? "enabled" : "disabled (passwordless)"}
-- Sign-Ups Open: ${config.allowSignup ? "yes" : "restricted"}
-- Multi-Tenant Organizations (Teams & RBAC): ${config.organizationsEnabled ? "enabled" : "disabled (set ORGANIZATIONS_ENABLED=true)"}
+- Breached Password Check (HIBP k-anonymity): ${config.checkBreachedPasswords ? "enabled" : "disabled (set CHECK_BREACHED_PASSWORDS=true)"}
+- Sign-Ups Open: ${config.allowSignup ? "yes" : config.waitlistEnabled ? "invite-only (waitlist enabled)" : "restricted"}
+- Multi-Tenant Organizations (Teams & RBAC): ${config.organizationsEnabled ? "enabled (RPC verifyOrgMembership + middleware requireOrg / requiredOrgRole)" : "disabled (set ORGANIZATIONS_ENABLED=true)"}
 - Active OAuth / SSO Providers: ${providers}
 - Zero-Code Built-in Providers (set <PREFIX>_CLIENT_ID + <PREFIX>_CLIENT_SECRET): google, github, apple, microsoft, discord, linkedin, twitter, slack, gitlab, linear, notion, figma, facebook, spotify, twitch, cloudflare
 - Custom OIDC / OAuth 2.0 SSO: set CUSTOM_OAUTH_PROVIDERS JSON array (supports optional "domains":["acme.com"] and "hideFromLoginButtons":true)
 - Magic Link & Email OTP: ${config.hasRealEmailTransport ? "enabled" : "enabled in dev / requires email transport in prod"}
 - Passkeys (WebAuthn): enabled (rpID: ${config.passkeyRpId ?? "auto"})
 - Two-Step Sign-In (TOTP + backup codes): enabled (POST /api/auth/two-factor/enable, then /two-factor/verify-totp)
+- Device Authorization Flow (CLI / Headless Agents): ${config.deviceAuthEnabled ? "enabled" : "disabled (set DEVICE_AUTH_ENABLED=true)"}
+- OAuth 2.1 / MCP Authorization Server: ${config.oauthProviderEnabled ? `enabled (DCR: ${config.oauthDynamicClientRegistration ? "on" : "off"})` : "disabled (set OAUTH_PROVIDER_ENABLED=true)"}
 - First-Party Proxy Origins (PROXY_ORIGINS): ${config.proxyOrigins.length > 0 ? config.proxyOrigins.join(", ") : "none"}
-- Scoped API Keys (Agents / M2M): enabled (prefix: ea_, header: x-api-key or Authorization: Bearer ea_...)
+- Scoped API Keys (Agents / M2M): enabled (prefix: ea_, header: x-api-key or Authorization: Bearer ea_..., optional organizationId & allowedIps)
 - Turnstile Protection on Human Forms: ${config.turnstile.enabled ? "enabled" : "disabled"}
 
 ## Integrate in a Cloudflare Worker (Zero-Hop Service Binding RPC + 1st-Party Proxy)
@@ -65,6 +68,8 @@ const app = new Hono<{ Bindings: { AUTH: any; AUTH_HTTP: any } }>();
 app.all("/api/auth/*", proxyAuth());
 app.use("/api/*", edgeAuthMiddleware());
 app.get("/api/me", (c) => c.json({ identity: c.get("auth") }));
+// Multi-tenant org RBAC: edgeAuthMiddleware({ requiredOrgRole: ["owner", "admin"] })
+// Framework adapters: @edge-auth/client/adapters (Astro, SvelteKit, React Router, TanStack, Next.js, Durable Objects)
 \`\`\`
 
 ## Verify Tokens in External Backends (Python / Go / Node — Local JWKS)

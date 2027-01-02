@@ -1,26 +1,45 @@
-import { Check, Copy, Key, Plus, Trash2 } from "lucide-react";
+import { Building2, Check, Copy, Globe, Key, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog.js";
+import type { OrganizationSummary } from "./OrganizationsPanel.js";
 
 interface ApiKeyItem {
   id: string;
   name: string | null;
   start: string | null;
   scopes: string[];
+  organizationId?: string | null;
+  allowedIps?: string[];
   expiresAt: string | null;
+  lastRequest?: string | null;
+  requestCount?: number;
   createdAt: string;
 }
 
 interface ApiKeysPanelProps {
+  organizations?: OrganizationSummary[];
   onToast?: (kind: "success" | "error" | "info", text: string) => void;
 }
 
-export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
+function formatShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function ApiKeysPanel({ organizations = [], onToast }: ApiKeysPanelProps) {
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [scopesInput, setScopesInput] = useState("docs:read");
   const [expiresInDays, setExpiresInDays] = useState("30");
+  const [organizationId, setOrganizationId] = useState("");
+  const [allowedIpsInput, setAllowedIpsInput] = useState("");
   const [createdKey, setCreatedKey] = useState<{ id?: string; key: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -52,6 +71,10 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
+      const allowedIps = allowedIpsInput
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       const days = Number.parseInt(expiresInDays, 10);
       const res = await fetch("/api/edge-auth/api-keys", {
         method: "POST",
@@ -60,6 +83,8 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
         body: JSON.stringify({
           name: name.trim() || "Agent Key",
           scopes,
+          ...(organizationId ? { organizationId } : {}),
+          ...(allowedIps.length > 0 ? { allowedIps } : {}),
           ...(Number.isFinite(days) && days > 0 ? { expiresInDays: days } : {}),
         }),
       });
@@ -77,6 +102,7 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
       setCreatedKey({ id: data.id, key: data.key });
       setCopied(false);
       setName("");
+      setAllowedIpsInput("");
       onToast?.("success", "API key created. Copy it now, it will not be shown again.");
       await loadKeys();
     } finally {
@@ -120,6 +146,8 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
     window.setTimeout(() => setCopied(false), 1800);
   };
 
+  const orgNameById = new Map(organizations.map((o) => [o.id, o.name]));
+
   return (
     <section className="ea-card overflow-hidden">
       <div className="flex items-start justify-between gap-3 px-5 pt-5 sm:px-6">
@@ -152,6 +180,7 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
             <input
               id="api-key-scopes"
               type="text"
+              spellCheck={false}
               placeholder="docs:read, tasks:write"
               value={scopesInput}
               onChange={(e) => setScopesInput(e.target.value)}
@@ -170,6 +199,44 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
               value={expiresInDays}
               onChange={(e) => setExpiresInDays(e.target.value)}
               className="ea-input min-h-10 text-sm tabular-nums"
+            />
+          </div>
+        </div>
+        <div
+          className={`grid grid-cols-1 gap-3 ${organizations.length > 0 ? "sm:grid-cols-2" : ""}`}
+        >
+          {organizations.length > 0 && (
+            <div>
+              <label htmlFor="api-key-org" className="ea-label text-xs">
+                Workspace scope (optional)
+              </label>
+              <select
+                id="api-key-org"
+                value={organizationId}
+                onChange={(e) => setOrganizationId(e.target.value)}
+                className="ea-input min-h-10 text-sm"
+              >
+                <option value="">Personal (all workspaces)</option>
+                {organizations.map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div>
+            <label htmlFor="api-key-ips" className="ea-label text-xs">
+              Allowed IPs (optional, comma-separated)
+            </label>
+            <input
+              id="api-key-ips"
+              type="text"
+              spellCheck={false}
+              placeholder="203.0.113.10, 198.51.100.4"
+              value={allowedIpsInput}
+              onChange={(e) => setAllowedIpsInput(e.target.value)}
+              className="ea-input min-h-10 font-mono text-[13px]"
             />
           </div>
         </div>
@@ -247,6 +314,23 @@ export function ApiKeysPanel({ onToast }: ApiKeysPanelProps) {
                         {scope}
                       </span>
                     ))}
+                    {k.organizationId && (
+                      <span className="ea-badge text-[11px]">
+                        <Building2 className="h-3 w-3" />
+                        {orgNameById.get(k.organizationId) ?? "Workspace"}
+                      </span>
+                    )}
+                    {k.allowedIps && k.allowedIps.length > 0 && (
+                      <span className="ea-badge text-[11px]">
+                        <Globe className="h-3 w-3" />
+                        {k.allowedIps.length} IP{k.allowedIps.length === 1 ? "" : "s"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="ea-hint mt-1">
+                    {k.lastRequest
+                      ? `Last used ${formatShortTime(k.lastRequest)} · ${k.requestCount ?? 0} calls`
+                      : "Never used yet"}
                   </div>
                 </div>
               </div>

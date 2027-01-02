@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   createEmailSender,
   createPbkdf2PasswordHasher,
+  deliverWebhookPayload,
   dispatchLifecycleEvent,
   EmailDeliveryError,
+  type WebhookDeliveryResult,
   getClientIp,
   isOriginAllowed,
   isPublicSuffixCookieDomain,
@@ -466,5 +468,62 @@ describe("@edge-auth/cloudflare rate limit, body bounds, email, webhooks, and DO
       },
     });
     expect(rejectedCalls).toBe(1);
+  });
+
+  it("reports delivery metadata via onDeliveryResult and replays payloads with deliverWebhookPayload", async () => {
+    const observed: WebhookDeliveryResult[] = [];
+    await dispatchLifecycleEvent({
+      webhookUrl: "https://api.myapp.com/hook",
+      webhookSecret: "whsec_observe",
+      event: "webhook.test",
+      data: { ok: true },
+      isProduction: true,
+      retryBaseDelayMs: 1,
+      fetchImpl: async () => new Response("accepted", { status: 202 }),
+      onDeliveryResult(r) {
+        observed.push(r);
+      },
+    });
+    expect(observed).toHaveLength(1);
+    const first = observed[0];
+    expect(first?.ok).toBe(true);
+    expect(first?.statusCode).toBe(202);
+    expect(first?.attempt).toBe(1);
+
+    // Replay existing payload body with a new delivery ID and valid signature
+    let replayHeaders: Record<string, string> = {};
+    let replayBody = "";
+    const replay = await deliverWebhookPayload({
+      webhookUrl: "https://api.myapp.com/hook",
+      webhookSecret: "whsec_observe",
+      deliveryId: "replay_delivery_1",
+      event: "webhook.test",
+      payload: first?.payload ?? "{}",
+      isProduction: true,
+      fetchImpl: async (_url, init) => {
+        replayHeaders = (init?.headers ?? {}) as Record<string, string>;
+        replayBody = String(init?.body ?? "");
+        return new Response("ok", { status: 200 });
+      },
+    });
+    expect(replay.ok).toBe(true);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.deliveryId).toBe("replay_delivery_1");
+    expect(replayBody).toBe(first?.payload);
+    const sig = replayHeaders["X-Edge-Auth-Signature"] ?? "";
+    const ts = replayHeaders["X-Edge-Auth-Timestamp"] ?? "";
+    expect(await verifyHmacSha256("whsec_observe", `${ts}.${replayBody}`, sig.slice(3))).toBe(true);
+
+    // Anti-SSRF still blocks private targets on replay
+    const blocked = await deliverWebhookPayload({
+      webhookUrl: "http://169.254.169.254/latest/meta-data",
+      webhookSecret: "whsec_observe",
+      deliveryId: "replay_blocked_1",
+      event: "webhook.test",
+      payload: first?.payload ?? "{}",
+      isProduction: true,
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toContain("SSRF");
   });
 });

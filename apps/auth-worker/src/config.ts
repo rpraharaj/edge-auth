@@ -1,4 +1,5 @@
 import {
+  isOriginAllowed,
   isPublicSuffixCookieDomain,
   parseTrustedOrigins,
   parseTrustedProxyIpHeader,
@@ -152,15 +153,21 @@ export interface ResolvedEdgeAuthConfig {
   cookieDomain?: string;
   cookieDomainIgnoredPsl: boolean;
   adminEmails: Set<string>;
+  adminImpersonation: boolean;
   allowSignup: boolean;
+  waitlistEnabled: boolean;
   anonymousLogin: boolean;
   allowedEmailDomains: Set<string>;
   passwordLogin: boolean;
   passwordHasher: "pbkdf2" | "scrypt";
+  checkBreachedPasswords: boolean;
   requireEmailVerification: boolean;
   sessionCookieCacheSeconds: number;
   auditLogRetentionDays: number;
   organizationsEnabled: boolean;
+  deviceAuthEnabled: boolean;
+  oauthProviderEnabled: boolean;
+  oauthDynamicClientRegistration: boolean;
   hostedUiEnabled: boolean;
   publicLlmsTxt: boolean;
   brandName: string;
@@ -428,16 +435,22 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     cookieDomain,
     cookieDomainIgnoredPsl,
     adminEmails: parseCsvSet(env.ADMIN_EMAILS),
+    adminImpersonation: parseBool(env.ADMIN_IMPERSONATION, false),
     allowSignup: parseBool(env.ALLOW_SIGNUP, true),
+    waitlistEnabled: parseBool(env.WAITLIST_ENABLED, false),
     // Opt-in: each anonymous sign-in writes a user + session row to D1 (wallet-DoS surface)
     anonymousLogin: parseBool(env.ANONYMOUS_LOGIN, false),
     allowedEmailDomains: parseCsvSet(env.ALLOWED_EMAIL_DOMAINS),
     passwordLogin: parseBool(env.PASSWORD_LOGIN, true),
     passwordHasher,
+    checkBreachedPasswords: parseBool(env.CHECK_BREACHED_PASSWORDS, false),
     requireEmailVerification,
     sessionCookieCacheSeconds: parseBoundedInt(env.SESSION_COOKIE_CACHE_SECONDS, 0, 0, 3600),
     auditLogRetentionDays: parseBoundedInt(env.AUDIT_LOG_RETENTION_DAYS, 90, 1, 3650),
     organizationsEnabled: parseBool(env.ORGANIZATIONS_ENABLED, false),
+    deviceAuthEnabled: parseBool(env.DEVICE_AUTH_ENABLED, false),
+    oauthProviderEnabled: parseBool(env.OAUTH_PROVIDER_ENABLED, false),
+    oauthDynamicClientRegistration: parseBool(env.OAUTH_DYNAMIC_CLIENT_REGISTRATION, true),
     hostedUiEnabled: parseBool(env.HOSTED_UI_ENABLED, true),
     publicLlmsTxt: parseBool(env.PUBLIC_LLMS_TXT, true),
     brandName: env.BRAND_NAME?.trim() || "edge-auth",
@@ -462,4 +475,39 @@ export function resolveConfig(env: EdgeAuthEnv, request?: Request): ResolvedEdge
     emailWebhookAllowPrivate,
     hasRealEmailTransport,
   };
+}
+
+/**
+ * Validates a hosted post-auth `redirect` / `returnTo` URL against `baseUrl`, `TRUSTED_ORIGINS`,
+ * and `PROXY_ORIGINS`. Blocks open redirects, protocol-relative URLs (`//evil.com`),
+ * non-HTTP(S) schemes (`javascript:`, `data:`), and embedded credentials.
+ */
+export function isAllowedRedirectUrl(
+  rawUrl: string | null | undefined,
+  config: ResolvedEdgeAuthConfig,
+): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  // Block protocol-relative (`//evil.com`) and backslash bypasses (`/\evil.com`)
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return null;
+
+  let parsed: URL;
+  try {
+    parsed = trimmed.startsWith("/") ? new URL(trimmed, config.baseUrl) : new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.username || parsed.password) return null;
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (config.isProduction && parsed.protocol !== "https:" && !isLoopbackHostname(parsed.hostname)) {
+    return null;
+  }
+
+  const allowedPatterns = [config.baseUrl, ...config.trustedOriginPatterns];
+  if (!isOriginAllowed(parsed.origin, allowedPatterns)) {
+    return null;
+  }
+  return parsed.toString();
 }

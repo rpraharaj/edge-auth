@@ -5,10 +5,15 @@ import {
   ArrowRight,
   Ban,
   Bot,
+  Building2,
   CheckCircle2,
   Code2,
+  Download,
+  Eye,
   Inbox,
+  KeyRound,
   Layers,
+  ListChecks,
   LogOut,
   Mail,
   RefreshCw,
@@ -22,18 +27,35 @@ import {
   UserMinus,
   UserPlus,
   Users,
+  Webhook,
   XCircle,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AdminOAuthClientsTab,
+  AdminOrganizationsTab,
+  AdminWaitlistTab,
+  AdminWebhooksTab,
+} from "../components/AdminExtrasPanel.js";
 import { ConfirmDialog } from "../components/ConfirmDialog.js";
 import { ConnectAppPanel } from "../components/ConnectAppPanel.js";
 import { InviteUserDialog } from "../components/InviteUserDialog.js";
 import { type ProvidersCatalog, ProvidersPanel } from "../components/ProvidersPanel.js";
 import { type RowActionItem, RowActions } from "../components/RowActions.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
+import { UserDetailDialog } from "../components/UserDetailDialog.js";
 import type { PublicAuthConfig } from "../lib/api.js";
 
-type AdminTab = "users" | "providers" | "connect" | "doctor" | "audit";
+type AdminTab =
+  | "users"
+  | "organizations"
+  | "waitlist"
+  | "oauth-clients"
+  | "webhooks"
+  | "providers"
+  | "connect"
+  | "doctor"
+  | "audit";
 
 interface AdminUser {
   id: string;
@@ -85,6 +107,7 @@ interface AdminViewProps {
   config: PublicAuthConfig;
   currentUserId: string;
   onBackToAuth: () => void;
+  onImpersonated?: () => Promise<void>;
   onToast: (kind: "success" | "error" | "info", text: string) => void;
 }
 
@@ -125,8 +148,36 @@ const NAV_ITEMS: Array<{
     id: "users",
     label: "Users",
     shortLabel: "Users",
-    description: "Invite people, manage roles and control access.",
+    description: "Invite people, inspect accounts, manage roles and control access.",
     Icon: Users,
+  },
+  {
+    id: "organizations",
+    label: "Organizations",
+    shortLabel: "Orgs",
+    description: "Multi-tenant workspaces, member counts, and pending invitations.",
+    Icon: Building2,
+  },
+  {
+    id: "waitlist",
+    label: "Waitlist",
+    shortLabel: "Waitlist",
+    description: "Approve early-access signups and issue single-use invite codes.",
+    Icon: ListChecks,
+  },
+  {
+    id: "oauth-clients",
+    label: "OAuth / MCP",
+    shortLabel: "OAuth",
+    description: "Registered OAuth 2.1 and remote MCP clients.",
+    Icon: KeyRound,
+  },
+  {
+    id: "webhooks",
+    label: "Webhooks",
+    shortLabel: "Webhooks",
+    description: "Inspect lifecycle webhook deliveries, test pings, and replay failures.",
+    Icon: Webhook,
   },
   {
     id: "providers",
@@ -153,13 +204,20 @@ const NAV_ITEMS: Array<{
     id: "audit",
     label: "Audit Logs",
     shortLabel: "Audit",
-    description: "Recent sign-ups, admin actions and key changes.",
+    description: "Recent sign-ups, admin actions, key changes, and exports.",
     Icon: Shield,
   },
 ];
 
-export function AdminView({ config, currentUserId, onBackToAuth, onToast }: AdminViewProps) {
+export function AdminView({
+  config,
+  currentUserId,
+  onBackToAuth,
+  onImpersonated,
+  onToast,
+}: AdminViewProps) {
   const [tab, setTab] = useState<AdminTab>("users");
+  const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [userFilter, setUserFilter] = useState<"all" | "admin" | "unverified" | "banned">("all");
@@ -191,6 +249,17 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
     code?: string;
     remediation?: string;
   } | null>(null);
+
+  const visibleNavItems = useMemo(
+    () =>
+      NAV_ITEMS.filter((item) => {
+        if (item.id === "organizations") return Boolean(config.organizationsEnabled);
+        if (item.id === "waitlist") return Boolean(config.waitlistEnabled);
+        if (item.id === "oauth-clients") return Boolean(config.oauthProviderEnabled);
+        return true;
+      }),
+    [config.organizationsEnabled, config.waitlistEnabled, config.oauthProviderEnabled],
+  );
 
   const loadDoctor = useCallback(async () => {
     const res = await fetch("/api/edge-auth/admin/doctor", { credentials: "include" });
@@ -508,6 +577,12 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
     const isSelf = u.id === currentUserId;
     const nextRole = u.role === "admin" ? "user" : "admin";
     return [
+      {
+        id: "inspect",
+        label: "Inspect details",
+        icon: <Eye className="h-3.5 w-3.5" />,
+        onSelect: () => setSelectedUserId(u.id),
+      },
       ...(!u.emailVerified
         ? [
             {
@@ -602,7 +677,7 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
         </div>
 
         <nav className="flex-1 space-y-0.5 px-3" aria-label="Admin sections">
-          {NAV_ITEMS.map(({ id, label, Icon }) => {
+          {visibleNavItems.map(({ id, label, Icon }) => {
             const active = tab === id;
             return (
               <button
@@ -701,7 +776,7 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
           </div>
 
           <nav className="flex gap-1 overflow-x-auto px-3 pb-2.5" aria-label="Admin sections">
-            {NAV_ITEMS.map(({ id, shortLabel, Icon }) => {
+            {visibleNavItems.map(({ id, shortLabel, Icon }) => {
               const active = tab === id;
               return (
                 <button
@@ -1222,33 +1297,79 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
             </section>
           )}
 
+          {/* ORGANIZATIONS TAB */}
+          {tab === "organizations" && (
+            <section className="ea-rise">
+              <AdminOrganizationsTab onToast={onToast} />
+            </section>
+          )}
+
+          {/* WAITLIST TAB */}
+          {tab === "waitlist" && (
+            <section className="ea-rise">
+              <AdminWaitlistTab onToast={onToast} />
+            </section>
+          )}
+
+          {/* OAUTH / MCP CLIENTS TAB */}
+          {tab === "oauth-clients" && (
+            <section className="ea-rise">
+              <AdminOAuthClientsTab onToast={onToast} />
+            </section>
+          )}
+
+          {/* WEBHOOKS INSPECTOR TAB */}
+          {tab === "webhooks" && (
+            <section className="ea-rise">
+              <AdminWebhooksTab onToast={onToast} />
+            </section>
+          )}
+
           {/* AUDIT LOGS TAB */}
           {tab === "audit" && (
             <section className="ea-rise space-y-4">
-              <div
-                className="ea-segmented max-w-full overflow-x-auto"
-                role="group"
-                aria-label="Filter events"
-              >
-                {(
-                  [
-                    ["", "All"],
-                    ["user", "Users"],
-                    ["admin", "Admin"],
-                    ["apikey", "API keys"],
-                    ["session", "Sessions"],
-                    ["email", "Email"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id || "all"}
-                    type="button"
-                    aria-pressed={logFilter === id}
-                    onClick={() => setLogFilter(id)}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className="ea-segmented max-w-full overflow-x-auto"
+                  role="group"
+                  aria-label="Filter events"
+                >
+                  {(
+                    [
+                      ["", "All"],
+                      ["user", "Users"],
+                      ["admin", "Admin"],
+                      ["apikey", "API keys"],
+                      ["session", "Sessions"],
+                      ["email", "Email"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id || "all"}
+                      type="button"
+                      aria-pressed={logFilter === id}
+                      onClick={() => setLogFilter(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={`/api/edge-auth/admin/audit-logs/export?format=csv${logFilter ? `&event=${encodeURIComponent(logFilter)}` : ""}`}
+                    className="ea-btn-secondary min-h-9 px-3 text-xs"
                   >
-                    {label}
-                  </button>
-                ))}
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </a>
+                  <a
+                    href={`/api/edge-auth/admin/audit-logs/export?format=json${logFilter ? `&event=${encodeURIComponent(logFilter)}` : ""}`}
+                    className="ea-btn-secondary min-h-9 px-3 text-xs"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export JSON
+                  </a>
+                </div>
               </div>
               {loading && logs.length === 0 ? (
                 <div className="ea-skeleton h-64 w-full rounded-2xl" />
@@ -1394,6 +1515,19 @@ export function AdminView({ config, currentUserId, onBackToAuth, onToast }: Admi
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
         onInvited={() => loadTab()}
+        onToast={onToast}
+      />
+
+      {/* Native <dialog> Side Drawer for Full User Inspection & Recovery Actions */}
+      <UserDetailDialog
+        userId={selectedUserId}
+        currentUserId={currentUserId}
+        impersonationEnabled={Boolean(config.adminImpersonation)}
+        onClose={() => setSelectedUserId(null)}
+        onMutated={loadTab}
+        onImpersonated={async () => {
+          await onImpersonated?.();
+        }}
         onToast={onToast}
       />
     </div>

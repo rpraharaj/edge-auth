@@ -58,7 +58,7 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
     const rows =
       (
         await c.env.DB.prepare(
-          `SELECT "id", "name", "start", "prefix", "enabled", "expiresAt", "metadata", "createdAt", "lastRequest"
+          `SELECT "id", "name", "start", "prefix", "enabled", "expiresAt", "metadata", "createdAt", "lastRequest", "requestCount"
            FROM "apikey" WHERE "referenceId" = ? ORDER BY "createdAt" DESC LIMIT 50`,
         )
           .bind(c.get("userId"))
@@ -72,16 +72,29 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
             metadata: string | null;
             createdAt: string;
             lastRequest: string | null;
+            requestCount: number | null;
           }>()
       ).results ?? [];
 
     const keys = rows.map((row) => {
       let scopes: string[] = [];
+      let organizationId: string | null = null;
+      let allowedIps: string[] = [];
       if (row.metadata) {
         try {
-          const parsed = JSON.parse(row.metadata) as { scopes?: unknown };
+          const parsed = JSON.parse(row.metadata) as {
+            scopes?: unknown;
+            organizationId?: unknown;
+            allowedIps?: unknown;
+          };
           if (Array.isArray(parsed.scopes)) {
             scopes = parsed.scopes.filter((s): s is string => typeof s === "string");
+          }
+          if (typeof parsed.organizationId === "string" && parsed.organizationId.trim()) {
+            organizationId = parsed.organizationId.trim();
+          }
+          if (Array.isArray(parsed.allowedIps)) {
+            allowedIps = parsed.allowedIps.filter((s): s is string => typeof s === "string");
           }
         } catch {
           // Ignore invalid metadata JSON
@@ -94,9 +107,12 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
         prefix: row.prefix,
         enabled: Boolean(row.enabled ?? 1),
         scopes,
+        organizationId,
+        allowedIps,
         expiresAt: row.expiresAt,
         createdAt: row.createdAt,
         lastRequest: row.lastRequest,
+        requestCount: Number(row.requestCount ?? 0),
       };
     });
 
@@ -122,6 +138,10 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
       name?: string;
       scopes?: string[];
       expiresInDays?: number;
+      organizationId?: string;
+      allowedIps?: string[];
+      rateLimitMax?: number;
+      rateLimitWindowSeconds?: number;
     };
 
     const name = typeof body.name === "string" ? body.name.trim().slice(0, 80) : "Agent Key";
@@ -131,11 +151,48 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
           .filter((s) => /^[a-z0-9:_-]{1,64}$/i.test(s))
           .slice(0, 20)
       : [];
+    const allowedIps = Array.isArray(body.allowedIps)
+      ? body.allowedIps
+          .map((ip) => (typeof ip === "string" ? ip.trim() : ""))
+          .filter((ip) => /^[0-9a-fA-F:.]{3,45}$/.test(ip))
+          .slice(0, 10)
+      : [];
+
+    let organizationId: string | undefined;
+    if (typeof body.organizationId === "string" && body.organizationId.trim()) {
+      const candidateOrgId = body.organizationId.trim();
+      const member = await c.env.DB.prepare(
+        `SELECT "id" FROM "member" WHERE "organizationId" = ? AND "userId" = ? LIMIT 1`,
+      )
+        .bind(candidateOrgId, c.get("userId"))
+        .first<{ id: string }>();
+      if (!member) {
+        return c.json(
+          { error: "You must be a member of the selected organization to scope a key to it." },
+          403,
+        );
+      }
+      organizationId = candidateOrgId;
+    }
+
     const expiresInSeconds =
       typeof body.expiresInDays === "number" &&
       Number.isFinite(body.expiresInDays) &&
       body.expiresInDays > 0
         ? Math.min(Math.floor(body.expiresInDays), 365) * 86_400
+        : undefined;
+
+    const rateLimitMax =
+      typeof body.rateLimitMax === "number" &&
+      Number.isFinite(body.rateLimitMax) &&
+      body.rateLimitMax > 0
+        ? Math.min(Math.floor(body.rateLimitMax), 100_000)
+        : undefined;
+    const rateLimitTimeWindow =
+      typeof body.rateLimitWindowSeconds === "number" &&
+      Number.isFinite(body.rateLimitWindowSeconds) &&
+      body.rateLimitWindowSeconds >= 10
+        ? Math.min(Math.floor(body.rateLimitWindowSeconds), 86_400) * 1000
         : undefined;
 
     const config = resolveConfig(c.env, c.req.raw);
@@ -145,7 +202,14 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
         name: name || "Agent Key",
         userId: c.get("userId"),
         ...(expiresInSeconds ? { expiresIn: expiresInSeconds } : {}),
-        metadata: { scopes, actorType: "agent" },
+        ...(rateLimitMax ? { rateLimitMax, rateLimitEnabled: true } : {}),
+        ...(rateLimitTimeWindow ? { rateLimitTimeWindow } : {}),
+        metadata: {
+          scopes,
+          actorType: "agent",
+          ...(organizationId ? { organizationId } : {}),
+          ...(allowedIps.length > 0 ? { allowedIps } : {}),
+        },
       },
     });
 
@@ -155,7 +219,12 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
         userId: c.get("userId"),
         actorType: "human",
         request: c.req.raw,
-        metadata: { keyId: created.id, scopes },
+        metadata: {
+          keyId: created.id,
+          scopes,
+          ...(organizationId ? { organizationId } : {}),
+          ...(allowedIps.length > 0 ? { allowedIpCount: allowedIps.length } : {}),
+        },
       }),
     );
 
@@ -166,6 +235,8 @@ export function createApiKeyRoutes(): Hono<{ Bindings: EdgeAuthEnv; Variables: A
         key: created.key,
         start: created.start,
         scopes,
+        organizationId: organizationId ?? null,
+        allowedIps,
         expiresAt: created.expiresAt,
       },
       201,

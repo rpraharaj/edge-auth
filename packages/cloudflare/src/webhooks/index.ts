@@ -1,13 +1,25 @@
 import { signHmacSha256 } from "../crypto/index.js";
 
 export type LifecycleEventType =
-  "user.created" | "user.updated" | "user.deleted" | "session.revoked";
+  "user.created" | "user.updated" | "user.deleted" | "session.revoked" | "webhook.test";
 
 export interface LifecycleWebhookEvent<T = Record<string, unknown>> {
   id: string;
   type: LifecycleEventType;
   timestamp: string;
   data: T;
+}
+
+export interface WebhookDeliveryResult {
+  deliveryId: string;
+  event: string;
+  url: string;
+  payload: string;
+  attempt: number;
+  statusCode: number | null;
+  ok: boolean;
+  latencyMs: number;
+  error: string | null;
 }
 
 export interface WebhookQueueBinding {
@@ -28,6 +40,8 @@ export interface DispatchWebhookOptions<T = Record<string, unknown>> {
   /** First retry delay in ms; doubles each attempt. Default 500. */
   retryBaseDelayMs?: number;
   fetchImpl?: typeof fetch;
+  /** Optional observer invoked after each HTTP webhook attempt (e.g., to persist delivery logs). */
+  onDeliveryResult?: (result: WebhookDeliveryResult) => void | Promise<void>;
 }
 
 const PRIVATE_IPV4_OR_HOST_RE =
@@ -75,6 +89,84 @@ export function isSafeWebhookUrl(rawUrl: string, options: { isProduction: boolea
   }
 
   return true;
+}
+
+/**
+ * Performs a single signed HMAC-SHA256 webhook HTTP delivery with anti-SSRF checks.
+ * Used for both lifecycle dispatches and admin test/replay actions.
+ */
+export async function deliverWebhookPayload(options: {
+  webhookUrl: string;
+  webhookSecret: string;
+  deliveryId: string;
+  event: string;
+  payload: string;
+  attempt?: number;
+  isProduction?: boolean;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<WebhookDeliveryResult> {
+  const attempt = options.attempt ?? 1;
+  const isProd = options.isProduction ?? true;
+  if (!isSafeWebhookUrl(options.webhookUrl, { isProduction: isProd })) {
+    return {
+      deliveryId: options.deliveryId,
+      event: options.event,
+      url: options.webhookUrl,
+      payload: options.payload,
+      attempt,
+      statusCode: null,
+      ok: false,
+      latencyMs: 0,
+      error: "Webhook URL blocked by SSRF policy.",
+    };
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const tsSeconds = Math.floor(Date.now() / 1000).toString();
+  const sig = await signHmacSha256(options.webhookSecret, `${tsSeconds}.${options.payload}`);
+  const startedAt = Date.now();
+  try {
+    const res = await fetchImpl(options.webhookUrl, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Edge-Auth-Event": options.event,
+        "X-Edge-Auth-Delivery-Id": options.deliveryId,
+        "X-Edge-Auth-Attempt": String(attempt),
+        "X-Edge-Auth-Timestamp": tsSeconds,
+        "X-Edge-Auth-Signature": `v1=${sig}`,
+      },
+      body: options.payload,
+      signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
+    });
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    return {
+      deliveryId: options.deliveryId,
+      event: options.event,
+      url: options.webhookUrl,
+      payload: options.payload,
+      attempt,
+      statusCode: res.status,
+      ok: res.ok,
+      latencyMs,
+      error: res.ok ? null : `HTTP ${res.status}`,
+    };
+  } catch (err: unknown) {
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    return {
+      deliveryId: options.deliveryId,
+      event: options.event,
+      url: options.webhookUrl,
+      payload: options.payload,
+      attempt,
+      statusCode: null,
+      ok: false,
+      latencyMs,
+      error: err instanceof Error ? err.message : "Webhook delivery failed",
+    };
+  }
 }
 
 /**
@@ -129,35 +221,34 @@ export function dispatchLifecycleEvent<T = Record<string, unknown>>(
 
         const deliver = async (): Promise<void> => {
           for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-            // Re-sign every attempt so the timestamp stays inside the receiver's replay window.
-            const tsSeconds = Math.floor(Date.now() / 1000).toString();
-            const sig = await signHmacSha256(webhookSecret, `${tsSeconds}.${body}`);
-            let retryable = true;
-            let status: number | undefined;
-            let errorMessage: string | undefined;
-            try {
-              const res = await fetchImpl(webhookUrl, {
-                method: "POST",
-                redirect: "error",
-                headers: {
-                  "Content-Type": "application/json",
-                  "X-Edge-Auth-Event": envelope.type,
-                  "X-Edge-Auth-Delivery-Id": envelope.id,
-                  "X-Edge-Auth-Attempt": String(attempt),
-                  "X-Edge-Auth-Timestamp": tsSeconds,
-                  "X-Edge-Auth-Signature": `v1=${sig}`,
-                },
-                body,
-                signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
-              });
-              if (res.ok) return;
-              status = res.status;
-              // Retry only transient failures: 408, 429 and 5xx. Other 4xx mean the receiver rejected it.
-              retryable = res.status === 408 || res.status === 429 || res.status >= 500;
-            } catch (err: unknown) {
-              errorMessage = err instanceof Error ? err.message : "Webhook delivery failed";
+            const result = await deliverWebhookPayload({
+              webhookUrl,
+              webhookSecret,
+              deliveryId: envelope.id,
+              event: envelope.type,
+              payload: body,
+              attempt,
+              isProduction: isProd,
+              timeoutMs: options.timeoutMs,
+              fetchImpl,
+            });
+
+            if (options.onDeliveryResult) {
+              try {
+                await options.onDeliveryResult(result);
+              } catch {
+                // Delivery logging must never abort delivery retries
+              }
             }
 
+            if (result.ok) return;
+
+            // Retry only transient failures: network errors, 408, 429 and 5xx. Other 4xx mean the receiver rejected it.
+            const retryable =
+              result.statusCode === null ||
+              result.statusCode === 408 ||
+              result.statusCode === 429 ||
+              result.statusCode >= 500;
             const giveUp = !retryable || attempt === maxAttempts;
             console.error(
               JSON.stringify({
@@ -166,8 +257,8 @@ export function dispatchLifecycleEvent<T = Record<string, unknown>>(
                 type: envelope.type,
                 deliveryId: envelope.id,
                 attempt,
-                ...(status !== undefined ? { status } : {}),
-                ...(errorMessage ? { error: errorMessage } : {}),
+                ...(result.statusCode !== null ? { status: result.statusCode } : {}),
+                ...(result.error ? { error: result.error } : {}),
               }),
             );
             if (giveUp) return;

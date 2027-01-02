@@ -15,18 +15,22 @@ import {
   Lock,
   LogOut,
   Mail,
-  Plus,
   Shield,
+  Sparkles,
 } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiKeysPanel } from "../components/ApiKeysPanel.js";
+import { OrganizationsPanel, type OrganizationSummary } from "../components/OrganizationsPanel.js";
 import { OtpInput } from "../components/OtpInput.js";
+import { PasskeysPanel } from "../components/PasskeysPanel.js";
+import { type LinkedAccount, ProfileSettingsPanel } from "../components/ProfileSettingsPanel.js";
 import { SessionsPanel } from "../components/SessionsPanel.js";
-import { TwoFactorPanel } from "../components/TwoFactorPanel.js";
 import { SocialProviderIcon } from "../components/SocialIcons.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
 import { TurnstileWidget } from "../components/TurnstileWidget.js";
+import { TwoFactorPanel } from "../components/TwoFactorPanel.js";
 import {
+  checkRedirectUrl,
   discoverSsoProvider,
   extractApiError,
   isPasskeySupported,
@@ -38,7 +42,14 @@ import {
 } from "../lib/api.js";
 
 type AuthMode =
-  "sign-in" | "sign-up" | "magic-link" | "email-otp" | "forgot" | "reset-password" | "two-factor";
+  | "sign-in"
+  | "sign-up"
+  | "waitlist"
+  | "magic-link"
+  | "email-otp"
+  | "forgot"
+  | "reset-password"
+  | "two-factor";
 
 interface AuthViewProps {
   config: PublicAuthConfig;
@@ -100,19 +111,33 @@ export function AuthView({
   onOpenAdmin,
   onToast,
 }: AuthViewProps) {
+  const initialParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const initialResetToken = getInitialResetToken();
+  const initialInvite = initialParams.get("invite")?.trim() ?? "";
+  const initialEmailParam = initialParams.get("email")?.trim() ?? "";
+  const rawRedirectParam =
+    initialParams.get("redirect")?.trim() || initialParams.get("returnTo")?.trim() || "";
+
+  const [validatedRedirect, setValidatedRedirect] = useState<string | null>(null);
   const [resetToken, setResetToken] = useState<string | null>(initialResetToken);
   const [mode, setMode] = useState<AuthMode>(() => {
     if (initialResetToken) return "reset-password";
-    if (window.location.pathname.includes("sign-up") && config.allowSignup) return "sign-up";
+    if (
+      (window.location.pathname.includes("sign-up") || Boolean(initialInvite)) &&
+      (config.allowSignup || config.waitlistEnabled)
+    ) {
+      return "sign-up";
+    }
     if (config.passwordLogin) return "sign-in";
     if (config.emailOtp) return "email-otp";
     return "magic-link";
   });
 
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(initialEmailParam);
   const [password, setPassword] = useState("");
+  const [inviteCode, setInviteCode] = useState(initialInvite);
+  const [waitlistNote, setWaitlistNote] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [useBackupCode, setUseBackupCode] = useState(false);
@@ -124,6 +149,29 @@ export function AuthView({
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [discoveredSso, setDiscoveredSso] = useState<{ id: string; name: string } | null>(null);
   const [message, setMessage] = useState<{ kind: "error" | "success"; text: string } | null>(null);
+  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
+
+  // Validate `?redirect=` / `?returnTo=` against server TRUSTED_ORIGINS & PROXY_ORIGINS
+  useEffect(() => {
+    if (!rawRedirectParam) {
+      setValidatedRedirect(null);
+      return;
+    }
+    let cancelled = false;
+    void checkRedirectUrl(rawRedirectParam).then((safe) => {
+      if (!cancelled) setValidatedRedirect(safe);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawRedirectParam]);
+
+  // If already signed in and a validated redirect target exists, redirect cleanly
+  useEffect(() => {
+    if (session && validatedRedirect) {
+      window.location.assign(validatedRedirect);
+    }
+  }, [session, validatedRedirect]);
 
   useEffect(() => {
     if (!config.ssoDiscoveryEnabled || (mode !== "sign-in" && mode !== "sign-up")) {
@@ -155,10 +203,12 @@ export function AuthView({
     [config.passkeys],
   );
 
-  // Signed-in account facts: does the user have a password, and how many passkeys
+  // Signed-in account facts: password presence, passkey metadata, linked OAuth accounts
   const [accountInfo, setAccountInfo] = useState<{
     hasPassword: boolean;
     passkeyCount: number;
+    passkeyUserIdBase64Url: string | null;
+    linkedAccounts: LinkedAccount[];
   } | null>(null);
   const [passkeyPromptDismissed, setPasskeyPromptDismissed] = useState(() => {
     try {
@@ -175,17 +225,22 @@ export function AuthView({
     }
     const [accountsRes, passkeysRes] = await Promise.all([
       fetch("/api/auth/list-accounts", { credentials: "include" }).catch(() => null),
-      fetch("/api/auth/passkey/list-user-passkeys", { credentials: "include" }).catch(() => null),
+      fetch("/api/edge-auth/account/passkeys", { credentials: "include" }).catch(() => null),
     ]);
     const accounts = accountsRes?.ok
-      ? ((await accountsRes.json().catch(() => [])) as Array<{ providerId?: string }>)
+      ? ((await accountsRes.json().catch(() => [])) as LinkedAccount[])
       : [];
-    const passkeys = passkeysRes?.ok
-      ? ((await passkeysRes.json().catch(() => [])) as unknown[])
-      : [];
+    const passkeyPayload = passkeysRes?.ok
+      ? ((await passkeysRes.json().catch(() => null)) as {
+          userId?: string;
+          passkeys?: unknown[];
+        } | null)
+      : null;
     setAccountInfo({
       hasPassword: accounts.some((a) => a.providerId === "credential"),
-      passkeyCount: Array.isArray(passkeys) ? passkeys.length : 0,
+      passkeyCount: Array.isArray(passkeyPayload?.passkeys) ? passkeyPayload.passkeys.length : 0,
+      passkeyUserIdBase64Url: passkeyPayload?.userId ?? null,
+      linkedAccounts: Array.isArray(accounts) ? accounts : [],
     });
   }, [sessionUserId]);
   useEffect(() => {
@@ -206,13 +261,15 @@ export function AuthView({
   const actionName =
     mode === "sign-up"
       ? "signup"
-      : mode === "sign-in"
-        ? "login"
-        : mode === "forgot"
-          ? "reset-password"
-          : mode === "email-otp"
-            ? "email-otp"
-            : "magic-link";
+      : mode === "waitlist"
+        ? "waitlist"
+        : mode === "sign-in"
+          ? "login"
+          : mode === "forgot"
+            ? "reset-password"
+            : mode === "email-otp"
+              ? "email-otp"
+              : "magic-link";
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
@@ -278,6 +335,7 @@ export function AuthView({
           "/api/auth/sign-up/email",
           { name, email, password },
           turnstileToken,
+          inviteCode.trim() ? { "X-Edge-Auth-Invite-Code": inviteCode.trim() } : undefined,
         );
         if (!res.ok) {
           setMessage({
@@ -294,10 +352,35 @@ export function AuthView({
         setMessage({ kind: "success", text: successText });
         onToast("success", "Account created.");
         await onSessionChange();
+      } else if (mode === "waitlist") {
+        const res = await postAuthJson(
+          "/api/edge-auth/waitlist",
+          {
+            email,
+            ...(name.trim() ? { name: name.trim() } : {}),
+            ...(waitlistNote.trim() ? { note: waitlistNote.trim() } : {}),
+          },
+          turnstileToken,
+        );
+        if (!res.ok) {
+          setMessage({
+            kind: "error",
+            text: extractApiError(res.data, "Unable to join waitlist."),
+          });
+          return;
+        }
+        setWaitlistNote("");
+        setMessage({
+          kind: "success",
+          text:
+            (res.data as { message?: string }).message ||
+            "You're on the waitlist! We'll email you once approved.",
+        });
+        onToast("success", "Added to waitlist.");
       } else if (mode === "magic-link") {
         const res = await postAuthJson(
           "/api/auth/sign-in/magic-link",
-          { email, callbackURL: window.location.origin },
+          { email, callbackURL: validatedRedirect || window.location.origin },
           turnstileToken,
         );
         if (!res.ok) {
@@ -407,7 +490,7 @@ export function AuthView({
     try {
       const res = await postAuthJson<{ url?: string }>("/api/auth/sign-in/social", {
         provider,
-        callbackURL: window.location.origin,
+        callbackURL: validatedRedirect || window.location.origin,
       });
       if (res.ok && res.data.url) {
         window.location.href = res.data.url;
@@ -637,37 +720,19 @@ export function AuthView({
                   )}
                 </li>
                 {passkeysAvailable && (
-                  <li
-                    className="flex items-center justify-between gap-3 border-t px-5 py-3 sm:px-6"
-                    style={{ borderColor: "var(--border-subtle)" }}
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Fingerprint
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: "var(--text-tertiary)" }}
-                      />
-                      <span className="text-sm">Passkeys</span>
-                      {accountInfo && accountInfo.passkeyCount > 0 && (
-                        <span className="ea-badge ea-badge-success tabular-nums">
-                          {accountInfo.passkeyCount} saved
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={passkeyBusy || busy}
-                      onClick={() => void handleAddPasskey()}
-                      className="ea-btn-secondary min-h-8 px-3 text-[13px]"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      {passkeyBusy ? "Waiting..." : "Add passkey"}
-                    </button>
-                  </li>
+                  <PasskeysPanel
+                    brandName={config.brandName}
+                    onChanged={refreshAccountInfo}
+                    onToast={onToast}
+                  />
                 )}
                 <TwoFactorPanel
                   enabled={Boolean(session.user.twoFactorEnabled)}
                   hasPassword={accountInfo ? accountInfo.hasPassword : null}
-                  onChanged={onSessionChange}
+                  onChanged={async () => {
+                    await onSessionChange();
+                    await refreshAccountInfo();
+                  }}
                   onToast={onToast}
                 />
                 <li
@@ -693,9 +758,32 @@ export function AuthView({
               </ul>
             </section>
 
+            <ProfileSettingsPanel
+              config={config}
+              session={session}
+              hasPassword={accountInfo ? accountInfo.hasPassword : null}
+              linkedAccounts={accountInfo?.linkedAccounts ?? []}
+              passkeyUserIdBase64Url={accountInfo?.passkeyUserIdBase64Url ?? null}
+              onChanged={async () => {
+                await onSessionChange();
+                await refreshAccountInfo();
+              }}
+              onToast={onToast}
+            />
+
+            {config.organizationsEnabled && (
+              <OrganizationsPanel
+                activeOrganizationId={session.session.activeOrganizationId ?? null}
+                currentUserId={session.user.id}
+                onSessionChange={onSessionChange}
+                onOrgsLoaded={setOrganizations}
+                onToast={onToast}
+              />
+            )}
+
             <SessionsPanel currentSessionId={session.session.id} onToast={onToast} />
 
-            <ApiKeysPanel onToast={onToast} />
+            <ApiKeysPanel organizations={organizations} onToast={onToast} />
           </div>
           {poweredBy}
         </main>
@@ -707,7 +795,9 @@ export function AuthView({
   // Signed-Out Hosted Auth Experience
   // -------------------------------------------------------------------------
   const showSegmentedTabs =
-    config.passwordLogin && config.allowSignup && (mode === "sign-in" || mode === "sign-up");
+    config.passwordLogin &&
+    (config.allowSignup || config.waitlistEnabled) &&
+    (mode === "sign-in" || mode === "sign-up" || mode === "waitlist");
 
   const heading =
     mode === "two-factor"
@@ -716,15 +806,17 @@ export function AuthView({
         ? "Welcome back"
         : mode === "sign-up"
           ? "Create your account"
-          : mode === "magic-link"
-            ? "Sign in with a magic link"
-            : mode === "email-otp"
-              ? otpSent
-                ? "Check your inbox"
-                : "Sign in with a code"
-              : mode === "reset-password"
-                ? "Set a new password"
-                : "Reset your password";
+          : mode === "waitlist"
+            ? "Join the waitlist"
+            : mode === "magic-link"
+              ? "Sign in with a magic link"
+              : mode === "email-otp"
+                ? otpSent
+                  ? "Check your inbox"
+                  : "Sign in with a code"
+                : mode === "reset-password"
+                  ? "Set a new password"
+                  : "Reset your password";
 
   const subheading =
     mode === "two-factor"
@@ -734,21 +826,26 @@ export function AuthView({
       : mode === "sign-in"
         ? `Sign in to continue to ${config.brandName}.`
         : mode === "sign-up"
-          ? `Get started with ${config.brandName}.`
-          : mode === "magic-link"
-            ? "We'll email you a one-click sign-in link."
-            : mode === "email-otp"
-              ? otpSent
-                ? `Enter the 6-digit code we sent to ${email}.`
-                : "We'll email you a 6-digit code."
-              : mode === "reset-password"
-                ? "Choose a strong password for your account."
-                : "We'll email you a link to reset it.";
+          ? !config.allowSignup && config.waitlistEnabled
+            ? "Enter your approved invite code to create an account."
+            : `Get started with ${config.brandName}.`
+          : mode === "waitlist"
+            ? `Request early access to ${config.brandName}.`
+            : mode === "magic-link"
+              ? "We'll email you a one-click sign-in link."
+              : mode === "email-otp"
+                ? otpSent
+                  ? `Enter the 6-digit code we sent to ${email}.`
+                  : "We'll email you a 6-digit code."
+                : mode === "reset-password"
+                  ? "Choose a strong password for your account."
+                  : "We'll email you a link to reset it.";
 
   const hasSocialOrPasskey =
     mode !== "reset-password" &&
     mode !== "forgot" &&
     mode !== "two-factor" &&
+    mode !== "waitlist" &&
     !(mode === "email-otp" && otpSent) &&
     (config.socialProviders.length > 0 || (passkeysAvailable && mode === "sign-in"));
 
@@ -764,13 +861,33 @@ export function AuthView({
     (mode !== "sign-in" && config.passwordLogin && !showSegmentedTabs) || mode === "two-factor"
       ? { id: "sign-in" as const, label: "Back to sign in", Icon: ArrowLeft }
       : null,
-    config.emailOtp && mode !== "email-otp" && mode !== "reset-password" && mode !== "two-factor"
+    config.waitlistEnabled && !config.allowSignup && mode === "waitlist"
+      ? { id: "sign-up" as const, label: "Have an invite code?", Icon: Sparkles }
+      : null,
+    config.emailOtp &&
+    mode !== "email-otp" &&
+    mode !== "reset-password" &&
+    mode !== "two-factor" &&
+    mode !== "waitlist"
       ? { id: "email-otp" as const, label: "Email code", Icon: Hash }
       : null,
-    config.magicLink && mode !== "magic-link" && mode !== "reset-password" && mode !== "two-factor"
+    config.magicLink &&
+    mode !== "magic-link" &&
+    mode !== "reset-password" &&
+    mode !== "two-factor" &&
+    mode !== "waitlist"
       ? { id: "magic-link" as const, label: "Magic link", Icon: Mail }
       : null,
   ].filter((m): m is NonNullable<typeof m> => m !== null);
+
+  let redirectHost: string | null = null;
+  if (validatedRedirect) {
+    try {
+      redirectHost = new URL(validatedRedirect).host;
+    } catch {
+      redirectHost = null;
+    }
+  }
 
   return (
     <div className="ea-ambient-bg flex min-h-[100dvh] flex-col">
@@ -786,6 +903,11 @@ export function AuthView({
             >
               {subheading}
             </p>
+            {redirectHost && (
+              <p className="ea-alert ea-alert-info mt-3 text-xs">
+                You'll return to <strong>{redirectHost}</strong> after signing in.
+              </p>
+            )}
           </div>
 
           {showSegmentedTabs && (
@@ -794,11 +916,15 @@ export function AuthView({
               role="tablist"
               aria-label="Authentication mode"
             >
-              {(
-                [
-                  ["sign-in", "Sign in"],
-                  ["sign-up", "Create account"],
-                ] as const
+              {(config.allowSignup
+                ? ([
+                    ["sign-in", "Sign in"],
+                    ["sign-up", "Create account"],
+                  ] as const)
+                : ([
+                    ["sign-in", "Sign in"],
+                    ["waitlist", "Join waitlist"],
+                  ] as const)
               ).map(([tabMode, label]) => (
                 <button
                   key={tabMode}
@@ -814,10 +940,10 @@ export function AuthView({
           )}
 
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-            {mode === "sign-up" && (
+            {(mode === "sign-up" || mode === "waitlist") && (
               <div>
                 <label htmlFor="full-name" className="ea-label">
-                  Full name
+                  Full name{mode === "waitlist" ? " (optional)" : ""}
                 </label>
                 <input
                   id="full-name"
@@ -826,10 +952,29 @@ export function AuthView({
                   autoComplete="name"
                   enterKeyHint="next"
                   placeholder="Alex Rivera"
-                  required
+                  required={mode === "sign-up"}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   className="ea-input"
+                />
+              </div>
+            )}
+
+            {mode === "sign-up" && !config.allowSignup && config.waitlistEnabled && (
+              <div>
+                <label htmlFor="invite-code" className="ea-label">
+                  Invite code
+                </label>
+                <input
+                  id="invite-code"
+                  name="inviteCode"
+                  type="text"
+                  spellCheck={false}
+                  placeholder="EA-XXXX-XXXX"
+                  required
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  className="ea-input font-mono uppercase"
                 />
               </div>
             )}
@@ -993,6 +1138,7 @@ export function AuthView({
                   />
                   <button
                     type="button"
+                    aria-pressed={showPassword}
                     aria-label={showPassword ? "Hide password" : "Show password"}
                     onClick={() => setShowPassword((prev) => !prev)}
                     className="ea-icon-btn absolute top-1/2 right-1 h-8 w-8 -translate-y-1/2"
@@ -1025,6 +1171,24 @@ export function AuthView({
                 )}
               </div>
             ) : null}
+
+            {mode === "waitlist" && (
+              <div>
+                <label htmlFor="waitlist-note" className="ea-label">
+                  What are you building? (optional)
+                </label>
+                <textarea
+                  id="waitlist-note"
+                  name="note"
+                  rows={2}
+                  maxLength={400}
+                  placeholder="Tell us how you plan to use it..."
+                  value={waitlistNote}
+                  onChange={(e) => setWaitlistNote(e.target.value)}
+                  className="ea-input py-2.5 text-sm"
+                />
+              </div>
+            )}
 
             {config.turnstileSiteKey &&
               mode !== "reset-password" &&
@@ -1065,15 +1229,17 @@ export function AuthView({
                     ? "Sign in"
                     : mode === "sign-up"
                       ? "Create account"
-                      : mode === "magic-link"
-                        ? "Send magic link"
-                        : mode === "email-otp"
-                          ? otpSent
-                            ? "Verify and sign in"
-                            : "Send code"
-                          : mode === "reset-password"
-                            ? "Update password"
-                            : "Send reset link"}
+                      : mode === "waitlist"
+                        ? "Join waitlist"
+                        : mode === "magic-link"
+                          ? "Send magic link"
+                          : mode === "email-otp"
+                            ? otpSent
+                              ? "Verify and sign in"
+                              : "Send code"
+                            : mode === "reset-password"
+                              ? "Update password"
+                              : "Send reset link"}
             </button>
           </form>
 

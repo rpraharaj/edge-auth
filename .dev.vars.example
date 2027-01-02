@@ -37,6 +37,22 @@ ADMIN_EMAILS="admin@example.com"
 # Optional: Multi-Tenant Organizations & RBAC (Teams, Roles, Invitations)
 # ORGANIZATIONS_ENABLED="true"
 
+# Optional: Device Authorization Flow (RFC 8628 CLI / headless agent sign-in at /auth/device)
+# DEVICE_AUTH_ENABLED="true"
+
+# Optional: OAuth 2.1 / MCP Authorization Server (/.well-known/oauth-authorization-server, PKCE S256, DCR)
+# OAUTH_PROVIDER_ENABLED="true"
+# OAUTH_DYNAMIC_CLIENT_REGISTRATION="true"
+
+# Optional: Waitlist & Single-Use Invite Codes (pair with ALLOW_SIGNUP="false" for invite-only launches)
+# WAITLIST_ENABLED="true"
+
+# Optional: Breached Password Screening (Have I Been Pwned k-anonymity SHA-1 prefix API)
+# CHECK_BREACHED_PASSWORDS="true"
+
+# Optional: Audited Admin User Impersonation (1-hour support sessions, non-admin targets only)
+# ADMIN_IMPERSONATION="true"
+
 # Optional: Turnstile Bot Protection (canonical Siteverify)
 # TURNSTILE_SITE_KEY=""
 # TURNSTILE_SECRET=""

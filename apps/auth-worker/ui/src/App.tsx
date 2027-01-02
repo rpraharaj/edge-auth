@@ -1,22 +1,34 @@
+import { ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { type ToastItem, ToastStack } from "./components/ToastStack.js";
 import {
   fetchCurrentSession,
   fetchPublicConfig,
+  postAuthJson,
   type PublicAuthConfig,
   type SessionData,
 } from "./lib/api.js";
 import { AdminView } from "./pages/AdminView.js";
 import { AuthView } from "./pages/AuthView.js";
+import { DeviceAuthView } from "./pages/DeviceAuthView.js";
+import { OAuthConsentView } from "./pages/OAuthConsentView.js";
+
+type AppRoute = "auth" | "admin" | "device" | "consent";
+
+function resolveRoute(pathname: string): AppRoute {
+  if (pathname.startsWith("/admin")) return "admin";
+  if (pathname.startsWith("/auth/device")) return "device";
+  if (pathname.startsWith("/auth/consent")) return "consent";
+  return "auth";
+}
 
 export function App() {
   const [config, setConfig] = useState<PublicAuthConfig | null>(null);
   const [session, setSession] = useState<SessionData | null>(null);
-  const [view, setView] = useState<"auth" | "admin">(() =>
-    window.location.pathname.startsWith("/admin") ? "admin" : "auth",
-  );
+  const [view, setView] = useState<AppRoute>(() => resolveRoute(window.location.pathname));
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [stoppingImpersonation, setStoppingImpersonation] = useState(false);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -38,9 +50,26 @@ export function App() {
     setSession(current);
   }, []);
 
+  const handleStopImpersonating = async () => {
+    setStoppingImpersonation(true);
+    try {
+      const res = await postAuthJson("/api/auth/admin/stop-impersonating", {});
+      if (res.ok) {
+        pushToast("info", "Returned to your administrator session.");
+        await refreshSession();
+        window.history.pushState({}, "", "/admin");
+        setView("admin");
+      } else {
+        pushToast("error", "Unable to stop impersonation.");
+      }
+    } finally {
+      setStoppingImpersonation(false);
+    }
+  };
+
   useEffect(() => {
     const onPopState = () => {
-      setView(window.location.pathname.startsWith("/admin") ? "admin" : "auth");
+      setView(resolveRoute(window.location.pathname));
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -107,13 +136,44 @@ export function App() {
     );
   }
 
+  const impersonating = Boolean(session?.session.impersonatedBy);
+
   return (
     <>
-      {view === "admin" && session?.user.role === "admin" ? (
+      {impersonating && session && (
+        <div
+          role="status"
+          className="sticky top-0 z-50 flex flex-wrap items-center justify-between gap-2 border-b bg-amber-500 px-4 py-2 text-xs font-medium text-zinc-950"
+        >
+          <span className="flex items-center gap-2">
+            <ShieldAlert className="h-4 w-4 shrink-0" />
+            Impersonating <strong>{session.user.email}</strong> (audited support session)
+          </span>
+          <button
+            type="button"
+            disabled={stoppingImpersonation}
+            onClick={() => void handleStopImpersonating()}
+            className="rounded-lg bg-zinc-950 px-3 py-1 text-xs font-semibold text-white hover:bg-zinc-800 cursor-pointer"
+          >
+            {stoppingImpersonation ? "Stopping..." : "Stop impersonating"}
+          </button>
+        </div>
+      )}
+
+      {view === "device" ? (
+        <DeviceAuthView config={config} session={session} onToast={pushToast} />
+      ) : view === "consent" ? (
+        <OAuthConsentView config={config} session={session} />
+      ) : view === "admin" && session?.user.role === "admin" ? (
         <AdminView
           config={config}
           currentUserId={session.user.id}
           onBackToAuth={() => {
+            window.history.pushState({}, "", "/auth/sign-in");
+            setView("auth");
+          }}
+          onImpersonated={async () => {
+            await refreshSession();
             window.history.pushState({}, "", "/auth/sign-in");
             setView("auth");
           }}

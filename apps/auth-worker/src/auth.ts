@@ -7,8 +7,10 @@ import {
   admin,
   anonymous,
   bearer,
+  deviceAuthorization,
   emailOTP,
   genericOAuth,
+  haveIBeenPwned,
   jwt,
   magicLink,
   organization,
@@ -21,11 +23,13 @@ import {
   createPbkdf2PasswordHasher,
   dispatchLifecycleEvent,
   getClientIp,
+  type LifecycleEventType,
   parseTrustedProxyIpHeader,
   PBKDF2_PREFIX,
   renderAuthEmail,
   resolveTrustedOriginsForRequest,
   type DevEmailRecord,
+  type WebhookDeliveryResult,
 } from "@edge-auth/cloudflare";
 import {
   applyEmailTemplate,
@@ -33,10 +37,60 @@ import {
   isGuestEmail,
   isTripleGatedDevAllowed,
   resolveConfig,
+  type ResolvedEdgeAuthConfig,
 } from "./config.js";
 import type { EmailTemplateKind } from "./config.js";
 import type { EdgeAuthEnv } from "./env.js";
 import { createCustomProviderProfileMapper } from "./providers.js";
+
+/** Persists a webhook delivery attempt into D1 for Admin inspection & replay. */
+export async function recordWebhookDelivery(
+  env: EdgeAuthEnv,
+  result: WebhookDeliveryResult,
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO "webhook_delivery"
+       ("id", "deliveryId", "event", "url", "payload", "attempt", "statusCode", "ok", "latencyMs", "error", "createdAt")
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        crypto.randomUUID(),
+        result.deliveryId,
+        result.event,
+        result.url,
+        result.payload.slice(0, 16_384),
+        result.attempt,
+        result.statusCode,
+        result.ok ? 1 : 0,
+        result.latencyMs,
+        result.error ? result.error.slice(0, 512) : null,
+        new Date().toISOString(),
+      )
+      .run();
+  } catch {
+    // Delivery log writes must never fail primary auth or webhook dispatch
+  }
+}
+
+export function emitLifecycleEvent<T = Record<string, unknown>>(
+  env: EdgeAuthEnv,
+  config: Pick<ResolvedEdgeAuthConfig, "isProduction">,
+  ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
+  event: LifecycleEventType,
+  data: T,
+): Promise<void> {
+  return dispatchLifecycleEvent({
+    webhookUrl: env.WEBHOOK_URL,
+    webhookSecret: env.WEBHOOK_SECRET,
+    queue: env.AUTH_EVENTS_QUEUE,
+    event,
+    data,
+    ctx,
+    isProduction: config.isProduction,
+    onDeliveryResult: (result) => recordWebhookDelivery(env, result),
+  });
+}
 
 export async function recordAuditLog(
   env: EdgeAuthEnv,
@@ -160,6 +214,7 @@ const SENSITIVE_AUTH_PATH_PREFIXES = [
   "/passkey/verify",
   "/delete-user",
   "/organization/invite-member",
+  "/device",
 ];
 
 /** True for credential, verification and email-sending routes (kept in the strict D1 limiter). */
@@ -510,6 +565,8 @@ export function createAuth(
         "/sign-in/anonymous": { window: 60, max: 5 },
         "/two-factor/verify-totp": { window: 60, max: 10 },
         "/two-factor/verify-backup-code": { window: 60, max: 5 },
+        "/device/code": { window: 60, max: 10 },
+        "/device/token": { window: 60, max: 20 },
         // Must stay LAST: Better Auth uses the first matching key. D1 writes one row per
         // rate-limited request, so in `sensitive` mode only credential and email-sending endpoints
         // are counted in D1; everything else (get-session, jwks, sign-out, list-sessions ...) relies
@@ -547,8 +604,34 @@ export function createAuth(
       user: {
         create: {
           before: async (user) => {
-            if (!config.allowSignup && !config.adminEmails.has(user.email.toLowerCase())) {
-              throw new Error("Sign-ups are currently disabled.");
+            const normalizedEmail = user.email.toLowerCase();
+            if (!config.allowSignup && !config.adminEmails.has(normalizedEmail)) {
+              let waitlistApproved = false;
+              if (config.waitlistEnabled) {
+                const inviteCode = request?.headers.get("x-edge-auth-invite-code")?.trim() || "";
+                if (inviteCode) {
+                  const byCode = await env.DB.prepare(
+                    `SELECT "id" FROM "waitlist_entry" WHERE "email" = ? AND "status" = 'approved' AND "inviteCode" = ? LIMIT 1`,
+                  )
+                    .bind(normalizedEmail, inviteCode)
+                    .first<{ id: string }>();
+                  waitlistApproved = Boolean(byCode);
+                } else {
+                  const byEmail = await env.DB.prepare(
+                    `SELECT "id" FROM "waitlist_entry" WHERE "email" = ? AND "status" = 'approved' LIMIT 1`,
+                  )
+                    .bind(normalizedEmail)
+                    .first<{ id: string }>();
+                  waitlistApproved = Boolean(byEmail);
+                }
+              }
+              if (!waitlistApproved) {
+                throw new Error(
+                  config.waitlistEnabled
+                    ? "Sign-ups are invite-only. Join the waitlist or enter an approved invite code."
+                    : "Sign-ups are currently disabled.",
+                );
+              }
             }
             // The reserved guest domain belongs exclusively to anonymous-plugin users, so it can
             // never be used to slip a real account past ALLOWED_EMAIL_DOMAINS.
@@ -568,6 +651,15 @@ export function createAuth(
           },
           after: async (user) => {
             schedule(maybePromoteVerifiedAdmin(user));
+            if (config.waitlistEnabled) {
+              schedule(
+                env.DB.prepare(
+                  `UPDATE "waitlist_entry" SET "status" = 'redeemed', "inviteCode" = NULL WHERE "email" = ? AND "status" = 'approved'`,
+                )
+                  .bind(user.email.toLowerCase())
+                  .run(),
+              );
+            }
             schedule(
               recordAuditLog(env, {
                 event: "user.created",
@@ -575,19 +667,11 @@ export function createAuth(
                 request,
               }),
             );
-            dispatchLifecycleEvent({
-              webhookUrl: env.WEBHOOK_URL,
-              webhookSecret: env.WEBHOOK_SECRET,
-              queue: env.AUTH_EVENTS_QUEUE,
-              event: "user.created",
-              data: {
-                userId: user.id,
-                email: user.email,
-                name: user.name,
-                emailVerified: Boolean(user.emailVerified),
-              },
-              ctx,
-              isProduction: config.isProduction,
+            emitLifecycleEvent(env, config, ctx, "user.created", {
+              userId: user.id,
+              email: user.email,
+              name: user.name,
+              emailVerified: Boolean(user.emailVerified),
             });
           },
         },
@@ -606,19 +690,11 @@ export function createAuth(
           },
           after: async (user) => {
             schedule(maybePromoteVerifiedAdmin(user));
-            dispatchLifecycleEvent({
-              webhookUrl: env.WEBHOOK_URL,
-              webhookSecret: env.WEBHOOK_SECRET,
-              queue: env.AUTH_EVENTS_QUEUE,
-              event: "user.updated",
-              data: {
-                userId: user.id,
-                email: user.email,
-                name: user.name,
-                emailVerified: Boolean(user.emailVerified),
-              },
-              ctx,
-              isProduction: config.isProduction,
+            emitLifecycleEvent(env, config, ctx, "user.updated", {
+              userId: user.id,
+              email: user.email,
+              name: user.name,
+              emailVerified: Boolean(user.emailVerified),
             });
           },
         },
@@ -631,14 +707,8 @@ export function createAuth(
                 request,
               }),
             );
-            dispatchLifecycleEvent({
-              webhookUrl: env.WEBHOOK_URL,
-              webhookSecret: env.WEBHOOK_SECRET,
-              queue: env.AUTH_EVENTS_QUEUE,
-              event: "user.deleted",
-              data: { userId: user.id },
-              ctx,
-              isProduction: config.isProduction,
+            emitLifecycleEvent(env, config, ctx, "user.deleted", {
+              userId: user.id,
             });
           },
         },
@@ -651,6 +721,23 @@ export function createAuth(
       twoFactor({
         issuer: config.brandName,
       }),
+      ...(config.checkBreachedPasswords
+        ? [
+            haveIBeenPwned({
+              customPasswordCompromisedMessage:
+                "This password appears in a known data breach. Please choose a different password.",
+            }),
+          ]
+        : []),
+      ...(config.deviceAuthEnabled
+        ? [
+            deviceAuthorization({
+              verificationUri: `${authBaseUrl}/auth/device`,
+              expiresIn: "15m",
+              interval: "5s",
+            }),
+          ]
+        : []),
       magicLink({
         async sendMagicLink({ email, url }) {
           const copy = emailCopy(

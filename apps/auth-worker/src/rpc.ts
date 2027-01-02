@@ -4,15 +4,18 @@ import type {
   DoctorReport,
   EdgeAuthRpc,
   EdgeAuthUser,
+  OrgMembershipResult,
   VerifiedApiKeyResult,
   VerifiedIdentity,
+  VerifiedOAuthTokenResult,
   VerifiedSessionResult,
 } from "@edge-auth/client";
-import { dispatchLifecycleEvent, signHmacSha256, verifyHmacSha256 } from "@edge-auth/cloudflare";
-import { createAuth, recordAuditLog } from "./auth.js";
+import { signHmacSha256, verifyHmacSha256 } from "@edge-auth/cloudflare";
+import { createAuth, emitLifecycleEvent, recordAuditLog } from "./auth.js";
 import { isTripleGatedDevAllowed, parseRotatedSecrets, resolveConfig } from "./config.js";
 import { ensureAutoMigrated } from "./db/auto-migrate.js";
 import type { EdgeAuthEnv } from "./env.js";
+import { verifyOAuthAccessToken } from "./routes/oauth-provider.js";
 
 function toIso(value: Date | string | number | null | undefined): string {
   if (value instanceof Date) return value.toISOString();
@@ -103,6 +106,9 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
   );
 
   const orgsEnabled = env.ORGANIZATIONS_ENABLED?.trim().toLowerCase() === "true";
+  const deviceEnabled = env.DEVICE_AUTH_ENABLED?.trim().toLowerCase() === "true";
+  const oauthEnabled = env.OAUTH_PROVIDER_ENABLED?.trim().toLowerCase() === "true";
+  const waitlistEnabled = env.WAITLIST_ENABLED?.trim().toLowerCase() === "true";
 
   // Check D1 binding & migrations
   try {
@@ -118,6 +124,9 @@ export async function runDoctor(env: EdgeAuthEnv, request?: Request): Promise<Do
       "audit_log",
       "twoFactor",
       ...(orgsEnabled ? ["organization", "member", "invitation"] : []),
+      ...(deviceEnabled ? ["deviceCode"] : []),
+      ...(oauthEnabled ? ["oauth_client", "oauth_auth_code", "oauth_access_token"] : []),
+      ...(waitlistEnabled ? ["waitlist_entry"] : []),
     ];
     const placeholders = required.map(() => "?").join(", ");
     const tables = await env.DB.prepare(
@@ -294,6 +303,7 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
     };
     const sessionRecord = session as typeof session & {
       activeOrganizationId?: string | null;
+      impersonatedBy?: string | null;
     };
 
     return {
@@ -316,6 +326,7 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
         ipAddress: sessionRecord.ipAddress ?? null,
         userAgent: sessionRecord.userAgent ?? null,
         activeOrganizationId: sessionRecord.activeOrganizationId ?? null,
+        impersonatedBy: sessionRecord.impersonatedBy ?? null,
       },
       actorType: "human",
       setCookieHeaders,
@@ -324,9 +335,10 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
 
   async verifyApiKey(
     key: string,
-    options?: { requiredScopes?: string[] },
+    options?: { requiredScopes?: string[]; clientIp?: string; organizationId?: string },
   ): Promise<VerifiedApiKeyResult | null> {
     if (!key || key.length > 512) return null;
+    await ensureAutoMigrated(this.env);
     const auth = createAuth(this.env, this.ctx);
 
     const res = await auth.api.verifyApiKey({
@@ -345,9 +357,10 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
       permissions?: Record<string, string[]> | string | null;
       metadata?: Record<string, unknown> | string | null;
       expiresAt?: Date | string | null;
+      lastRequest?: Date | string | null;
     };
 
-    // Extract flat scopes from metadata.scopes or permissions map
+    // Extract flat scopes, optional organizationId, and optional IP allowlist from metadata
     const scopeSet = new Set<string>();
     const rawMeta = parseJsonObject<Record<string, unknown>>(keyRecord.metadata);
     if (Array.isArray(rawMeta?.scopes)) {
@@ -355,6 +368,20 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
         if (typeof s === "string") scopeSet.add(s);
       }
     }
+    const keyOrgId =
+      typeof rawMeta?.organizationId === "string" && rawMeta.organizationId.trim()
+        ? rawMeta.organizationId.trim()
+        : null;
+    const allowedIps = Array.isArray(rawMeta?.allowedIps)
+      ? rawMeta.allowedIps.filter((ip): ip is string => typeof ip === "string" && ip.length > 0)
+      : [];
+
+    if (allowedIps.length > 0) {
+      if (!options?.clientIp || !allowedIps.includes(options.clientIp)) {
+        return null;
+      }
+    }
+
     const rawPerms = parseJsonObject<Record<string, string[]>>(keyRecord.permissions);
     if (rawPerms && typeof rawPerms === "object") {
       for (const [resource, actions] of Object.entries(rawPerms)) {
@@ -372,6 +399,10 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
       if (!hasAll) return null;
     }
 
+    if (options?.organizationId && keyOrgId && keyOrgId !== options.organizationId) {
+      return null;
+    }
+
     const userId = keyRecord.referenceId ?? keyRecord.userId;
     if (!userId) return null;
 
@@ -383,13 +414,83 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
       return null;
     }
 
+    // If the key is org-scoped, ensure the owner is still an active member of that organization
+    if (keyOrgId) {
+      const member = await this.env.DB.prepare(
+        `SELECT "id" FROM "member" WHERE "organizationId" = ? AND "userId" = ? LIMIT 1`,
+      )
+        .bind(keyOrgId, userId)
+        .first<{ id: string }>();
+      if (!member) {
+        return null;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    this.ctx.waitUntil(
+      this.env.DB.prepare(
+        `UPDATE "apikey" SET "lastRequest" = ?, "requestCount" = COALESCE("requestCount", 0) + 1 WHERE "id" = ?`,
+      )
+        .bind(nowIso, keyRecord.id)
+        .run()
+        .catch(() => {}),
+    );
+
     return {
       keyId: keyRecord.id,
       userId,
       name: keyRecord.name ?? null,
       scopes,
       actorType: "agent",
+      organizationId: keyOrgId,
       expiresAt: keyRecord.expiresAt ? toIso(keyRecord.expiresAt) : null,
+      lastRequest: nowIso,
+    };
+  }
+
+  async verifyOAuthToken(
+    token: string,
+    options?: { requiredScopes?: string[]; expectedResource?: string },
+  ): Promise<VerifiedOAuthTokenResult | null> {
+    await ensureAutoMigrated(this.env);
+    return verifyOAuthAccessToken(this.env, token, options);
+  }
+
+  async verifyOrgMembership(
+    userId: string,
+    organizationId: string,
+    requiredRoles?: string[],
+  ): Promise<OrgMembershipResult | null> {
+    if (!userId || !organizationId) return null;
+    await ensureAutoMigrated(this.env);
+    const row = await this.env.DB.prepare(
+      `SELECT m."organizationId", m."userId", m."role", o."name" as "organizationName", o."slug" as "organizationSlug", u."banned"
+       FROM "member" m
+       INNER JOIN "organization" o ON o."id" = m."organizationId"
+       INNER JOIN "user" u ON u."id" = m."userId"
+       WHERE m."userId" = ? AND m."organizationId" = ? LIMIT 1`,
+    )
+      .bind(userId, organizationId)
+      .first<{
+        organizationId: string;
+        userId: string;
+        role: string;
+        organizationName: string;
+        organizationSlug: string;
+        banned: number | null;
+      }>();
+
+    if (!row || row.banned) return null;
+    if (requiredRoles?.length && !requiredRoles.includes(row.role)) {
+      return null;
+    }
+
+    return {
+      organizationId: row.organizationId,
+      userId: row.userId,
+      role: row.role,
+      organizationName: row.organizationName,
+      organizationSlug: row.organizationSlug,
     };
   }
 
@@ -550,14 +651,9 @@ export class EdgeAuthService extends WorkerEntrypoint<EdgeAuthEnv> implements Ed
     );
 
     const config = resolveConfig(this.env);
-    dispatchLifecycleEvent({
-      webhookUrl: this.env.WEBHOOK_URL,
-      webhookSecret: this.env.WEBHOOK_SECRET,
-      queue: this.env.AUTH_EVENTS_QUEUE,
-      event: "session.revoked",
-      data: { userId, revokedCount },
-      ctx: this.ctx,
-      isProduction: config.isProduction,
+    emitLifecycleEvent(this.env, config, this.ctx, "session.revoked", {
+      userId,
+      revokedCount,
     });
 
     return { revokedCount };

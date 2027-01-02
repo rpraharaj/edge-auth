@@ -25,15 +25,21 @@ export interface EdgeAuthEnv {
 
   // Admin & Access Policies
   ADMIN_EMAILS?: string;
+  ADMIN_IMPERSONATION?: string;
   ALLOW_SIGNUP?: string;
+  WAITLIST_ENABLED?: string;
   ANONYMOUS_LOGIN?: string;
   ALLOWED_EMAIL_DOMAINS?: string;
   PASSWORD_LOGIN?: string;
   PASSWORD_HASHER?: string;
+  CHECK_BREACHED_PASSWORDS?: string;
   REQUIRE_EMAIL_VERIFICATION?: string;
   SESSION_COOKIE_CACHE_SECONDS?: string;
   AUDIT_LOG_RETENTION_DAYS?: string;
   ORGANIZATIONS_ENABLED?: string;
+  DEVICE_AUTH_ENABLED?: string;
+  OAUTH_PROVIDER_ENABLED?: string;
+  OAUTH_DYNAMIC_CLIENT_REGISTRATION?: string;
 
   // Self-Hosted workerd & Reverse-Proxy Controls
   AUTO_MIGRATE?: string;
